@@ -1,0 +1,506 @@
+# FamilyTree («Родовое») — API CONTRACT
+
+> **Единый источник истины** по REST API.
+> Стек: Python 3.14 + FastAPI + SQLite (метаданные). Порт **8770** (env `FAMILYTREE_PORT`), host `127.0.0.1`.
+
+## Объекты
+
+### Person
+```json
+{
+  "id": "uuid-строка",
+  "name": "str (может быть пустой) — display-строка «Фамилия Имя Отчество (note)», вычисляемая из last_name/first_name/middle_name/name_note (см. «ФИО — дельта 20.12.2026»)",
+  "last_name": "str ('' если неизвестна) — фамилия (источник истины)",
+  "first_name": "str ('' если неизвестно) — имя (источник истины)",
+  "middle_name": "str ('' если неизвестно) — отчество (источник истины)",
+  "name_note": "str ('' если нет) — хвостовые пояснения в скобках: «(урожд. Мельникова)», «(фамилия неизвестна)»; девичья фамилия из «(урожд. X)» НЕ является last_name",
+  "role": "str",
+  "years": "str (например, \"1932 — 2008\")",
+  "bio": "str — DEPRECATED (15.12.2026): после миграции всегда \"\"; биография хранится блоками (см. «Блоки биографии»)",
+  "gender": "m" | "f" | null,
+  "photo": "относительный путь под data/ — с ведущим слэшем («/media/<pid>/x.jpg», форма ответа upload) или без («media/<pid>/x.jpg», форма сида/MCP) — ИЛИ полный http(s) URL ИЛИ null; фронт приводит обе формы в resolveMediaUrl",
+  "photo_alt": "str",
+  "created_at": "ISO-8601 UTC (…Z)",
+  "updated_at": "ISO-8601 UTC (…Z)"
+}
+```
+
+### Media
+```json
+{
+  "id": "uuid-строка",
+  "person_id": "uuid-строка" | null,
+  "kind": "photo" | "video" | "text" | "doc" | "link",
+  "title": "str",
+  "description": "str",
+  "url": "готовый: \"/media/…\" либо внешний http(s)",
+  "source_path": "путь под data/ (напр. \"media/<pid>/file.jpg\") либо null для внешних ссылок",
+  "rotation": "int, градусы ручного поворота (кратные 90: 0/90/180/270); 0 — без поворота",
+  "created_at": "ISO-8601 UTC (…Z)"
+}
+```
+
+### Media в дереве
+В `GET /api/tree` каждый элемент `people` — это Person **с дополнительным полем**
+`"media": [Media, …]` (пустой список, если медиа нет).
+
+### Tree (макро-уровень «дерево»)
+Одна БД → много деревьев (таблицы `trees` + `people.tree_id`). Дерево объединяет
+людей; `family_name` в `GET /api/tree` = имя выбранного дерева.
+```json
+{
+  "id": "uuid-строка",
+  "name": "str",
+  "created_at": "ISO-8601 UTC (…Z)" | null
+}
+```
+- В `GET /api/trees` каждый элемент дополнительно несёт `people_count` — число
+  людей этого дерева.
+
+## Эндпоинты
+
+### `GET /api/health`
+```json
+{"status": "ok", "people_count": 8}
+```
+
+### `GET /api/tree`
+Query-параметр (опциональный): `tree_id` — id дерева, которое нужно отдать.
+Без `tree_id` → первое дерево (backward-compat).
+```json
+{
+  "family_name": "Семья Волковых",
+  "tree_id": "uuid-строка" | null,
+  "people": [ Person+media ],
+  "isolated": [ Person ],
+  "parent_child": [{"parent_id": "…", "child_id": "…"}],
+  "families": [ Family ],
+  "stats": {"people_count": 8, "generations": 4}
+}
+```
+- `family_name` = имя выбранного дерева (не `meta.family_name`); `tree_id` — id этого дерева.
+- Люди и рёбра скоуплены по дереву: в ответ входят только люди `tree_id`, ребро —
+  только если оба его конца в этом дереве.
+- `families[]` — объекты Family (см. секцию «Семьи (Family)» ниже): id, партнёры
+  `a < b` (пара нормализована), период брака, note.
+- `stats.generations` = max(gen)+1, где gen выводится из графа родитель→ребёнок
+  (gen(p)=0 если родителей нет, иначе 1+max(gen родителей)); цикл в графе не ломает расчёт.
+- Порядок `people`: по поколению, затем по имени (стабильно).
+- `isolated` — люди БД с нулём рёбер (ни parent_child, ни families). В визуальное
+  дерево НЕ входят (решение 12.12.2026: `people` их не содержит), но возвращаются
+  отдельно по запросу 13.12.2026 — нужны фронту в списках кандидатов «Мать»/«Отец»
+  (пример демо-сида: Смирнов Фёдор Игнатьевич). Структура — Person БЕЗ media-обёртки;
+  порядок тот же, что у `people` (поколение, затем имя). `stats.people_count`
+  и рёбра изолированных не касаются.
+
+### `GET /api/people/{id}`
+```json
+{
+  "person": { Person, "media": [Media] },
+  "parents": [ Person ],
+  "families": [ Family ],
+  "children": [ Person ]
+}
+```
+404, если человека нет.
+
+### `POST /api/people` → 201
+Body (JSON):
+```json
+{
+  "name": "str?",
+  "last_name": "str?", "first_name": "str?", "middle_name": "str?", "name_note": "str?",
+  "role": "str?", "years": "str?", "bio": "str? (DEPRECATED-шорткат: создаёт один блок category=\"legacy\")",
+  "gender": "m"|"f"|null?, "photo": "str"|null?, "photo_alt": "str?",
+  "parent_ids": ["id", …],
+  "child_ids": ["id", …],
+  "spouse_id": "id",
+  "tree_id": "str?"
+}
+```
+- Необязательные связи (все три — опциональны, по умолчанию отсутствуют):
+  - `parent_ids` — каждый указанный id становится **родителем** создаваемого человека
+    (строки `parent_child` с `parent_id=указанный`, `child_id=новый`);
+  - `child_ids` — создаваемый человек становится **родителем** каждого указанного id
+    (строки `parent_child` с `parent_id=новый`, `child_id=указанный`);
+  - `spouse_id` — создаёт семью (пара a<b) без дат; даты — через
+    `POST /api/people/{id}/families` и `PATCH /api/families/{id}`.
+- **Валидация атомарно:** все указанные в `parent_ids`/`child_ids`/`spouse_id` id должны
+  существовать, иначе **400** `{"error": "unknown person id: …"}` и человек **НЕ создаётся**
+  (связки создаются в той же транзакции, что и человек).
+- Дубликаты id в списках игнорируются.
+- `tree_id` — дерево, в которое попадает человек; по умолчанию **первое** дерево.
+  Неизвестный `tree_id` → **400**. Связывать людей из разных деревьев нельзя: если
+  `parent_ids`/`child_ids`/`spouse_id` указывают на людей из другого дерева —
+  **400**, и человек НЕ создаётся.
+- **ФИО (дельта 20.12.2026):** валидация — хотя бы одно из (`name`, `last_name`,
+  `first_name`) непустое, иначе **422** `{"error": …}`. `name` вместе с любым
+  ФИО-полем → **422** (взаимоисключающие, решение ревью 20.12.2026). При передаче
+  любого из `last_name`/`first_name`/`middle_name`/`name_note` — merge с
+  существующими и пересборка `name` формулой `join_person_name`
+  («Фамилия Имя Отчество» + note); при передаче только `name` — legacy-режим:
+  `name` сохраняется как передан (порядок слов НЕ нормализуется), поля
+  заполняются парсером `familytree/name_parser.py`.
+- Ответ — созданный Person.
+
+### `PATCH /api/people/{id}`
+Body — произвольный набор полей Person (`name`, `role`, `years`, `bio`, `gender`,
+`photo`, `photo_alt`, а также ФИО-поля `last_name`, `first_name`, `middle_name`,
+`name_note`; каждое `str`/`"m"|"f"|null`). Ответ — обновлённый Person.
+- ФИО (дельта 20.12.2026): при передаче `last_name`/`first_name`/`middle_name`/
+  `name_note` — merge с текущими полями и пересборка `name`; при передаче только
+  `name` — legacy-режим (name как есть, поля из парсера). Явный `null` в
+  ФИО-полях → `""` (очистка поля; прецедент `photo_alt`). `name` вместе с любым
+  ФИО-полем → **422** (взаимоисключающие).
+- `bio` DEPRECATED (15.12.2026): если у человека есть блоки → **400**
+  `{"error": "bio is deprecated: use bio block endpoints"}`; если блоков нет —
+  создаётся один блок category=`legacy`.
+404, если человека нет. Пустой body `{}` — no-op, возвращает текущий Person.
+
+### `DELETE /api/people/{id}` → `{"ok": true}`
+- Связи (`parent_child`, `families`) и строки `media` удаляются **каскадом**.
+- **Файлы медиа на диске остаются** (очищает их только `DELETE /api/media/{id}`).
+- 404, если человека нет.
+
+### `POST /api/people/{child_id}/parents` → `{"ok": true}`
+Привязывает **существующего** человека как родителя **существующего** человека
+(ребро `parent_child`).
+Body (JSON):
+```json
+{"parent_id": "id"}
+```
+- Валидация (по порядку):
+  - `child_id` не существует → **404**;
+  - `parent_id` не существует → **400** `{"error": "unknown person id: …"}`;
+  - `parent_id == child_id` → **400** `{"error": "cannot be own parent"}`;
+  - **цикл**: `parent_id` является потомком `child_id` (обход графа родитель→ребёнок
+    вниз от `child_id` через детей) → **400** `{"error": "cycle detected: parent is a descendant"}`.
+- Если ребро `parent_child(parent_id, child_id)` уже есть — идемпотентный no-op,
+  ответ `{"ok": true}`.
+- Иначе ребро создаётся; ответ `{"ok": true, "parent_id": "…", "child_id": "…"}`.
+
+### `DELETE /api/people/{child_id}/parents/{parent_id}` → `{"ok": true}`
+Снимает ребро родитель↔ребёнок.
+- `child_id` не существует → **404**; `parent_id` не существует → **404**.
+- Ребра нет — идемпотентный no-op: ответ `{"ok": true}` (не 404).
+
+### `POST /api/people/{person_id}/families` → Family
+Создаёт семью (брачный союз) с периодом — дельта контракта 18.12.2026.
+Паритет с MCP `add_family`: REST/UI может женить двух существующих и сразу
+задать период. Body (JSON):
+```json
+{"person_b": "id", "marriage_date": "str?", "end_date": "str?", "end_reason": "''|'divorce'|'death'|'other'?", "note": "str?"}
+```
+- Валидация (по порядку, по образцу прежних spouses-роутов):
+  - `person_id` не существует → **404**;
+  - `person_b` не существует → **400** `{"error": "unknown person id: …"}`;
+  - `person_b == person_id` → **400** `{"error": "cannot be own spouse"}`;
+  - **cross-tree**: супруг в другом дереве → **400** `{"error": "cross-tree link not allowed: …"}`.
+- Идемпотентно по паре: если семья уже есть — возвращается как есть (даты не затираются).
+- Даты — свободный текст как есть: `marriage_date` — заключение брака; `end_date` —
+  развод или смерть одного из супругов (по `end_reason`). `note` — пометки
+  («год предварительный», годовщина и пр.).
+- Ответ — созданный/существующий Family.
+
+### `PATCH /api/families/{family_id}` → Family
+Body — произвольный набор полей Family (`marriage_date`, `end_date`, `end_reason`,
+`note`; каждое `str`). Частичное обновление: неуказанные поля не трогаются.
+404, если семьи нет.
+
+### `DELETE /api/families/{family_id}` → `{"ok": true}`
+Удаляет семью. 404, если семьи нет.
+
+### Роуты spouses — УДАЛЕНЫ (18.12.2026)
+`POST /api/people/{id}/spouses` и `DELETE /api/people/{id}/spouses/{spouse_id}`
+заменены families-роутами. MCP-алиасы `add_relationship(type='spouse')` /
+`remove_relationship(type='spouse')` сохранены, но работают без дат — период
+задаётся только family-тулами/family-роутами.
+
+### `POST /api/people/{id}/media` → 201 (multipart/form-data)
+- Поле `file` — файл (обязательное).
+- Поля формы (опциональные): `title`, `description`, `kind`.
+- `kind` авто-определяется по расширению файла, если не передан явно:
+  `jpg/jpeg/png/webp/gif → photo`, `mp4/webm/mov → video`, `txt/md → text`, прочее → `doc`.
+- Файл сохраняется в `data/media/<person_id>/<uuid>_<имя>`.
+- В БД — только `source_path` (относительный путь под `data/`) и готовый `url` `"/media/…"`.
+- **`person.photo` не трогается.**
+- 404, если человека нет; 400, если файл пустой.
+
+### `POST /api/people/{id}/media/link` → 201
+Body (JSON):
+```json
+{"url_or_path": "str", "kind": "str?", "title": "str?", "description": "str?"}
+```
+- `url_or_path` — локальный путь (файл **копируется** в `data/media/<person_id>/`)
+  либо URL `http(s)://…` (сохраняется **как есть**, `source_path=null`,
+  `kind` по умолчанию `"link"`).
+- Ответ — созданный Media. 404 — человек не найден; 400 — файл не найден / строка пуста.
+
+### `DELETE /api/media/{id}` → `{"ok": true}`
+- Удаляет строку из `media`; если `source_path` указывает на файл под `data/` —
+  **файл удаляется с диска**. Внешние URL не трогаются.
+- 404, если медиа нет.
+
+### `PATCH /api/media/{id}` → Media
+Body (JSON):
+```json
+{"kind": "str?", "title": "str?", "description": "str?", "rotation": "int?"}
+```
+- Частичное обновление метаданных; None-поля не трогаются. Файл не меняется
+  (`source_path`/`url` неизменны).
+- Невалидный `kind` — 422 (валидация `MediaPatch`); 404 — строки нет.
+- `rotation` — ручной поворот в градусах, кратные 90; не кратное 90 — 422.
+  Отрицательные значения допустимы и нормализуются в `[0, 360)`
+  (напр. `-90` → 270). В БД хранится нормализованное значение.
+
+### `PATCH /api/family`
+```json
+{"family_name": "str"}   →   {"family_name": "str"}
+```
+Сохраняет имя семьи в `meta` И переименовывает **первое** дерево (backward-compat:
+старый контракт писал только `meta.family_name`). Переименование конкретного
+дерева — `PATCH /api/trees/{id}`.
+
+### Деревья (макро-уровень)
+#### `GET /api/trees`
+Список всех деревьев (порядок — по creation).
+```json
+{
+  "trees": [
+    {"id": "…", "name": "Ивановы — Кузнецовы", "created_at": "…Z", "people_count": 14}
+  ]
+}
+```
+#### `POST /api/trees` → 201
+Body (JSON): `{"name": "str"}`. Пустое имя → **400**. Ответ — созданное дерево `Tree`.
+#### `PATCH /api/trees/{id}`
+Body (JSON): `{"name": "str"}`. Переименовывает дерево; ответ — обновлённое `Tree`.
+404, если дерева нет.
+#### `DELETE /api/trees/{id}` → `{"ok": true}`
+Удаляет дерево **вместе со всеми людьми этого дерева** (и их связями, и media-строками;
+families числятся явно — у них нет FK-каскада). 404, если дерева нет.
+
+### `GET /api/ui/settings` и `PATCH /api/ui/settings`
+Настройки интерфейса, хранятся в `meta` (ключ `ui.settings`), всегда полный объект:
+```json
+{"theme": "dark|light", "circle_size": 124, "font_size": 14, "texture_opacity": 1.0,
+ "font_family": "sans", "mcp_enabled": true}
+```
+- `theme` — палитра: `dark` (тёмная, по умолчанию) / `light`.
+- `circle_size` — диаметр кружка, px (80–200); от него же масштабируются зазоры layout.
+- `font_size` — размер подписей узлов, px (12–20).
+- `texture_opacity` — сила процедурной текстуры фона (0–1).
+- `font_family` — UI-шрифт: `sans` (по умолчанию) / `serif` / `round`; применяется
+  фронтендом через CSS-переменную `--font-ui` (входит в FRONTEND_APPLIED).
+- `mcp_enabled` — рубильник MCP (по умолчанию `true`); **не** CSS-настройка, в
+  FRONTEND_APPLIED не входит. Гейт живёт в `_McpMount.__call__` и читает настройку
+  на **каждый запрос** без кеша: при `false` точный `/mcp` и все подпути `/mcp/...`
+  отвечают **403** с телом `{"detail": "MCP отключён в настройках интерфейса"}` —
+  единственное исключение из контракта `{"error": …}` (сырой ASGI-ответ в обход
+  хендлеров); websocket закрывается без accept, код **1008**. Переключение работает
+  на лету, без рестарта; уже открытый SSE-стрим доживёт до реконнекта.
+- PATCH — частичный: любое подмножество ключей. Неизвестный ключ → **400**,
+  значение вне диапазона/недопустимое → **422**.
+
+### `GET /media/{path:path}`
+Раздача файлов из `data/media/` (mime по расширению, Range не обязателен).
+404 — файла нет (или путь вне `data/` — защита от traversal).
+
+### Корень `GET /`
+- Отдаёт `frontend-react/dist/index.html` (сборка React+Vite+mermaid раздаётся FastAPI).
+- Если dist нет — JSON-заглушка: `{"app": "familytree-api", "status": "ok"}`.
+
+## Ошибки
+Все ошибки — JSON `{"error": "…"}`:
+- **404** — человек/медиа/файл/дерево не найдены, неизвестный маршрут.
+- **400** — неизвестный id в связях, пустой файл, несуществующий локальный путь,
+  попытка сделать человека собственным родителем или его потомком (цикл);
+  неизвестный `tree_id`; попытка связать людей из разных деревьев.
+- **422** — неверное тело запроса (валидация): `{"error": "поле: сообщение; …"}`.
+- Исключение: гейт `mcp_enabled=false` на `/mcp` отдаёт **403** с `{"detail": …}`
+  (см. «Настройки интерфейса») — это не REST-ошибка, а отказ самого MCP-монта.
+
+## MCP
+MCP-сервер «familytree» (FastMCP, mcp SDK) смонтирован в этом же приложении на
+**`/mcp`** (streamable HTTP). Инструменты (23):
+`tree_overview`, `list_people(query?)`, `get_person(id_or_name)` (в карточке — поля
+`blocks`, `families`), `get_tree_structure`,
+`add_person(name?, role?, years?, bio?, gender?, parent_ids?[], spouse_id?, last_name?, first_name?, middle_name?, name_note?)` — нужно хотя бы одно из name/last_name/first_name (иначе в ответе `{"error": …}`, человек не создаётся),
+`add_family(person_id, person_b, marriage_date?, end_date?, end_reason?, note?)`,
+`update_family(family_id, marriage_date?, end_date?, end_reason?, note?)`,
+`remove_family(family_id)`,
+`update_person(id, …поля, включая last_name/first_name/middle_name/name_note)`, `delete_person(id)`, `add_relationship(a_id, b_id, type)`,
+`remove_relationship(a_id, b_id, type)`, `attach_media(person_id, source, kind?, title?, description?)`,
+`list_media(person_id)`, `delete_media(person_id, media_id)`, `update_media(media_id, kind?, title?, description?, rotation?)`,
+`set_avatar(person_id, source)`,
+`set_family_name(name)`, `get_ui_settings()`, `update_ui_settings(patch_json)`,
+`add_bio_block(id_or_name, category, text, ord?)`, `update_bio_block(block_id, category?, text?, ord?)`,
+`delete_bio_block(block_id)`.
+`type` связи: `"parent_child"` (a=родитель, b=ребёнок) или `"spouse"` (алиас
+`add_family`/`remove_family` без дат).
+`source` медиа/аватара — локальный путь (копируется в `data/media/<pid>/`) или URL.
+Инструменты возвращают структурированный JSON-текст.
+
+## Данные
+- `data/familytree.db` — SQLite (WAL), только метаданные; BLOB нет.
+- Таблицы: `people` (с `tree_id`), `trees`, `parent_child`, `families`, `media`, `meta`.
+  Таблица `spouse` удалена 18.12.2026 (идемпотентная миграция spouse→families
+  с бэкапом в `data/backups/`).
+  Одна БД → много деревьев; человек принадлежит одному дереву (`people.tree_id`).
+- `data/media/<person_id>/` — файлы медиа.
+- Авто-сид демо-семьи «Ивановы — Кузнецовы» (14 человек) при первом
+  запуске на пустой БД; сид создаёт дефолтное дерево и сажает в него людей.
+  Пересев: `python -m familytree.seed --reset`.
+
+## Блоки биографии (BioBlock) — дельта 15.12.2026
+
+Биография больше не одно поле `bio`, а упорядоченный набор блоков.
+Правило (директива пользователя 15.12.2026): первой (верхней) частью всегда
+краткая выжимка; ниже — блоки подробного рассказа, сгруппированные по категориям.
+Мотив: правка поля целиком (`update_person`/`PATCH`) рискует потерять всё при
+пересборке длинного текста; блочная правка задевает одну строку.
+
+### BioBlock
+```json
+{
+  "id": "uuid-строка",
+  "person_id": "uuid-строка",
+  "category": "str",
+  "ord": "int",
+  "text": "str",
+  "created_at": "ISO-8601 UTC (…Z)",
+  "updated_at": "ISO-8601 UTC (…Z)"
+}
+```
+- `category` — свободная непустая строка. Рекомендуемая таксономия:
+  `summary` (выжимка, всегда первая), `life` (факты из жизни), `war` (фронт и
+  награды), `stories` (случаи и семейные предания), `documents` (документы и
+  источники), `questions` (открытые вопросы и расхождения), `legacy`
+  (временная: перенесённый при миграции bio-текст).
+- Сортировка: по `ord` возрастанию, затем `created_at`.
+- `text` непустой после strip (REST: 422; MCP: ошибка в тексте ответа).
+- Каскад: `DELETE /api/people/{id}` удаляет блоки человека.
+
+### Эндпоинты
+- `GET /api/people/{id}` — объект Person дополнен полем `"blocks": [BioBlock]`
+  (отсортирован). Поле `bio` в ответе сохраняется, но всегда `""`.
+- `POST /api/people/{id}/blocks` → 201 BioBlock.
+  Body: `{"text": "str" (обязательное), "category": "str?" (default "life"), "ord": "int?" (default max+1)}`.
+  404, если человека нет.
+- `PATCH /api/blocks/{block_id}` → BioBlock. Body — подмножество
+  `{"category"?, "text"?, "ord"?}`. 404, если блока нет; пустой text → 422.
+- `DELETE /api/blocks/{block_id}` → `{"ok": true}`; 404, если блока нет.
+- `GET /api/tree` блоки НЕ включает (payload остаётся лёгким); карточка UI
+  берёт блоки через `GET /api/people/{id}`.
+
+### Миграция (идемпотентная, при инициализации БД)
+При инициализации БД: создаётся таблица `bio_blocks`; для каждого человека с
+`bio != ''` и нулём блоков создаётся блок `category=legacy, ord=0, text=<bio
+дословно>`, затем `people.bio` обнуляется. До первого мигрирующего запуска
+копия `data/familytree.db` сохраняется в `data/backups/familytree.db.pre-bioblocks-<ts>`.
+Повторные запуски — no-op.
+
+### Паритет
+Все операции над блоками доступны через REST, MCP-инструменты и UI карточки
+(правка category/text/ord, добавление, удаление, переупорядочивание) —
+директива 14.12.2026.
+
+## Семьи (Family) — дельта 18.12.2026
+
+Брак — не ребро, а отдельная сущность с периодом и пометкой (решение:
+для семей заводить отдельный объект (линк), в котором можно задавать даты).
+
+### Family
+```json
+{
+  "id": "uuid-строка",
+  "a": "uuid-строка", "b": "uuid-строка",
+  "marriage_date": "str (свободный текст, '' если неизвестна)",
+  "end_date": "str ('' если союз не завершён)",
+  "end_reason": "''|'divorce'|'death'|'other'",
+  "note": "str (напр. «год предварительный»)",
+  "tree_id": "uuid-строка",
+  "created_at": "ISO-8601 UTC (…Z)",
+  "updated_at": "ISO-8601 UTC (…Z)"
+}
+```
+- `a < b` (пара нормализована). `marriage_date` — заключение брака; `end_date` —
+  развод или смерть одного из супругов (по `end_reason`). Даты — свободный текст
+  как есть; правило: дата заполняется только при источнике, год без
+  источника не выдумывать (пометка «предварительно» — в `note`).
+- `note` — пометки (предварительность даты, годовщина и пр.); в графе не рендерится.
+- Миграция spouse→families (идемпотентная, при инициализации БД): пары переносятся
+  с пустыми датами, до мигрирующего запуска копия БД — в `data/backups/`; таблица
+  `spouse` удаляется в той же транзакции.
+- Атрибуция детей в графе (решение 18.12.2026): ребро ребёнка от узла семьи
+  проводится только если ОБА партнёра семьи входят в родительский набор ребёнка;
+  иначе — прямые рёбра от каждого родителя.
+- Паритет: REST (`POST /api/people/{id}/families`, `PATCH/DELETE /api/families/{id}`),
+  MCP (`add_family`/`update_family`/`remove_family`; алиасы `add_relationship`/
+  `remove_relationship(type='spouse')` без дат) и UI (секция «Союзы и браки» в
+  карточке — редактирование дат и note) — единые данные.
+
+## ФИО (полное имя) — дельта 20.12.2026
+
+Решение владельца (20.12.2026, вариант A): раньше всё ФИО хранилось одним полем
+`name` строкой в непостоянном порядке слов (была путаница «Фёдор Игнатьевич
+Смирнов» вместо канонического «Смирнов Фёдор Игнатьевич»). Теперь
+**источник истины — три поля** `last_name` / `first_name` / `middle_name` плюс
+`name_note` (хвостовые пояснения в скобках). Колонка `name` **остаётся** и
+содержит вычисляемую display-строку:
+
+```
+base = " ".join(stripped-непустые части [last_name, first_name, middle_name])
+name = " ".join(непустые из (base, name_note))
+```
+
+(реализация — `familytree/name_parser.py:join_person_name`: части stripped,
+без ведущих/хвостовых пробелов; если база пуста, а note есть — name = сама
+note («(урожд. Мельникова)»), legacy-строка не сохраняется. name пересобирается
+при каждой записи, в которой передавались ФИО-поля).
+
+### Правила
+- `name_note` — скобочные хвосты: «(урожд. Мельникова)», «(фамилия неизвестна)»,
+  «(дочь Елены)». Девичья фамилия из «(урожд. X)» **НЕ** равна `last_name`
+  — она живёт в `name_note`.
+- **Сортировка** (`ORDER BY name` в `/api/tree`, MCP, списках) — по display-name
+  (канон «Фамилия Имя Отчество»); правило не менять.
+- **Поиск** (`search_people_rows`, `list_people`, `GET /api/tree?q`): подстрочное
+  вхождение в `name` ИЛИ в любое из ФИО-полей, включая `name_note`
+  (регистронезависимо, Python-матчинг — LIKE не работает для кириллицы).
+- **Миграция** (`_migrate_people_names`, идемпотентная, при `init_db`): ALTER
+  TABLE ADD COLUMN под проверкой PRAGMA table_info + parse-backfill строк с
+  `name != ''` и пустыми полями. Миграция **НЕ нормализует** порядок слов в
+  существующих `name` — только заполняет поля; ambiguous-разборы логируются,
+  строки не падают.
+- **Парсер** (`familytree/name_parser.py:parse_person_name`): канон «Фамилия
+  Имя Отчество»; аномалии порядка слов (отчество не на 3-й позиции) —
+  middle = отчество, surname-like слово → last, остаток → first; тех-строки
+  (инициалы «А А», «Новый человек», скобки/цифры внутри, generic-заглушки) —
+  все поля пустые, вызывающий поля записи не трогает.
+- **Legacy-вход** (seed, smoke-тесты, MCP/REST только с `name`): `name`
+  сохраняется как передан, поля заполняются парсером. Пересборка `name`
+  (нормализация порядка) — **только при явной передаче ФИО-полей**; миграция
+  `name` не пересчитывает (только backfill полей из name).
+- **Смешанный payload запрещён** (решение ревью 20.12.2026): `name` вместе
+  с любым из ФИО-полей в одном запросе → **422** (REST) / `{"error": …}`
+  (MCP) — явная ошибка вместо молчаливой потери переданного `name`.
+- **Явный null** в PATCH ФИО-полях нормализуется в `""` (прецедент
+  `photo_alt`): NULL не уходит в SQL.
+
+### Паритет
+REST: `POST/PATCH /api/people` (поля прокидываются через `model_dump(exclude_unset)`;
+POST — валидация «хотя бы одно из name/last_name/first_name», иначе 422).
+MCP: `add_person` (name стал optional + 4 kwargs, валидация в ответе;
+`name` вместе с ФИО-полями → ошибка), `update_person` (+4 kwargs, то же),
+`tree_overview` — `by_generation` сохраняет СТАРУЮ форму (поколение →
+list[str] имён; ломающее изменение недопустимо, решение ревью 20.12.2026),
+плюс новое поле `people_by_generation` (поколение → list[dict] с ФИО-полями);
+`get_tree_structure`/`_person_card` отдают новые поля. stdio-прокси
+`familytree_mcp/mcp_supervisor.py` — синхронные сигнатуры (директива паритета
+14.12.2026). UI (frontend-react) — дельта ФИО сделана: `PersonFeed.tsx` displayName —
+в режиме просмотра серверный `person.name` (источник истины display-строки), в режиме
+правки — предпросмотр `joinNameFields(fields)` из черновика (`drawerState.ts`, паритет
+с `join_person_name`); заголовок `PersonDrawer.tsx` — так же. Тесты расширены:
+drawer_test (T1h/T1i — ФИО-дифф и joinNameFields), search_test/graphSearch_test
+(T7 — матч по отдельным ФИО-полям, а не только по display-строке name).

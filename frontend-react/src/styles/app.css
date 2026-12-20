@@ -1,0 +1,2921 @@
+/* app.css — стили приложения FamilyTree.
+   Темы перенесены из ../frontend/css/style.css (те же переменные).
+   Стили узлов/рёбер React Flow удалены вместе с RF (замена на mermaid,
+   15.12.2026): вместо них .mermaid-wrap/.mermaid-error. */
+
+:root {
+  --bg: #0e1116;
+  --panel: #151a22;
+  --ink: #e8edf4;
+  --muted: #93a0b4;
+  --line: #232b37;
+  --line-strong: #38455c;
+  --well: #10151d;
+  --edge: #4d5c74;
+  --accent: #e0a458;
+  --accent-ink: #241a0c;
+  --male: #5aa7e8;
+  --female: #e88fb8;
+  --union: #a78bfa;
+  --unknown: #8b95a5;
+  --success: #5fbf83;
+  /* Мягкий зелёный плашки якоря в dark (решение владельца 20.12): bright
+     --success «съедает» мелкую тёмную метку union-узлов; пастель даёт
+     тёмному тексту ~11:1 и «нежный» вид. Kin-обводки и медиа-рамки
+     остаются bright. */
+  --success-soft: #a5d6b7;
+  --photo-bg: #1b222d;
+  /* drawer/media/toasts (перенос legacy style.css) — недостающие переменные */
+  --radius-pill: 30px;
+  --radius-card: 20px;
+  --radius-sm: 12px;
+  --danger: #a04a35;
+  --shadow-soft: rgba(0, 0, 0, 0.35);
+  --shadow-hard: rgba(0, 0, 0, 0.55);
+  --texture-svg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='300' height='300'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.05'/%3E%3C/svg%3E");
+  /* Дельта 20.12.2026 (i18n/настройки): CSS-переменные применения настроек.
+     applySettings (App.tsx) выставляет их на :root из /api/ui/settings;
+     дефолты = текущему виду до первого применения. */
+  --font-ui: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --texture-opacity: 1;
+  --node-font-size: 14px;
+  --circle-size: 84px;
+}
+
+[data-theme='light'] {
+  --bg: #f2efe9;
+  --panel: #fbfaf7;
+  --ink: #22272e;
+  --muted: #66707d;
+  --line: #ddd8cf;
+  --line-strong: #b9b2a6;
+  --well: #ece8e0;
+  --edge: #a9b0ba;
+  --accent: #c07f35;
+  --accent-ink: #fff7ec;
+  --male: #3f8fd2;
+  --female: #d76a9c;
+  --union: #7e57c2;
+  --unknown: #8b95a5;
+  --success: #2e8b57;
+  --photo-bg: #e7e2d8;
+  --texture-svg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='300' height='300'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.045'/%3E%3C/svg%3E");
+  --danger: #7a2f22;
+  --shadow-soft: rgba(5, 5, 5, 0.12);
+  --shadow-hard: rgba(5, 5, 5, 0.25);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  /* Стек UI-шрифта — переменная настроек (font_family); дефолт = исходный стек. */
+  font-family: var(--font-ui);
+  background: var(--bg);
+  color: var(--ink);
+}
+
+/* ---------- каркас ---------- */
+
+.app {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.topbar-left {
+  display: flex;
+  /* center, не baseline: разноразмерные элементы группы (свитчер/имя/стата)
+     выравниваются по вертикальному центру, а не по базовой линии (ревью
+     пользователя 20.12: «всё прибито к верху»). */
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.family-name {
+  font-size: 16px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tree-meta {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.stage-note {
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+/* ---------- Mermaid-граф (замена React Flow, 15.12.2026) ---------- */
+
+/* D2 (волна 2): экран «Граф» — флекс-раскладка (App.tsx). .graph-layout
+   заполняет остаток .app под топбаром (flex:1 + min-height:0); .graph-main —
+   граф-колонка: тулбар + .mermaid-wrap (существующие flex:1/min-height:0 у
+   .mermaid-wrap продолжают работать во flex-колонке .graph-main). На десктопе
+   рядом стоит боковая колонка карточки (.drawer — колонковый режим,
+   @media min-width:768px в секции Person Drawer): граф сжимается под
+   открытую карточку и НЕ накрывается ею. На мобильном drawer — fixed
+   full-screen sheet (M2), вне потока: .graph-main занимает всю ширину. */
+.graph-layout {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.graph-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Контейнер графа: прокручиваемый, непрозрачный background-color. Текстура
+   живёт в ::before у .mermaid-viewport (см. ниже) — фикс ревью 21.12.2026
+   (M1/M2): abs-слой с inset:0 на самом скроллере покрывал ровно один вьюпорт
+   и уезжал с контентом при скролле, а z-index:-1 без stacking context у
+   родителя уходил ПОД background-color этого контейнера — слайдер «Текстура
+   фона» крутился вхолостую. */
+.mermaid-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  background-color: var(--bg);
+}
+
+/* Дельта 20.12.2026 (настройки): размер подписей узлов графа — из settings
+   (font_size 12–20). Дефолт 14px — продуктовый дефолт (backend-дефолт
+   font_size); собственный дефолт mermaid — 16px, поэтому дельта сознательно
+   унифицирует подписи значением настройки, а не сохраняет дефолт mermaid
+   (фикс ревью 21.12.2026, m5). Union-узлы остаются 11px (решение владельца
+   20.12): правило !important для .ftUnion ниже по каскаду уже есть в
+   инлайн-стиле MermaidGraph (строка с '.ftUnion .nodeLabel…11px!important'). */
+.mermaid-wrap .node:not(.ftUnion) .nodeLabel {
+  font-size: var(--node-font-size) !important;
+}
+
+/* mermaid ставит svg собственный max-width ИНЛАЙН-стилем — классовое
+   max-width: none его НЕ перебивает (инлайн-приоритет выше классового),
+   поэтому !important (QA-фикс 15.12: граф сжимался вместо прокрутки).
+   Смысл: граф не сжимается на широких деревьях — вместо сжатия прокрутка
+   (.mermaid-wrap overflow: auto). */
+.mermaid-wrap svg {
+  max-width: none !important;
+  height: auto;
+  display: block;
+}
+
+/* Тулбар графа: кнопки «Печать»/«SVG»/zoom/направление — существующие
+   классы .btn.btn-sm .btn-black (паттерн TreeSwitcher). */
+.mermaid-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  justify-content: flex-end;
+  /* Отступы от краёв вьюпорта (ревью пользователя 20.12): кнопки не прибиты
+     к правому краю, поиск — к левому; высота полосы задаётся полем поиска,
+     align-items: center центрирует кнопки 30px внутри полосы 40px.
+     Вертикаль: раньше margin-bottom: 8px давал асимметрию — визуальная
+     полоса «граница топбара → начало графа» = 48px, а контент 40px прибит
+     к её верху (ревью пользователя 20.12: «ближе к верхней границе»).
+     Симметричный padding 4px при margin-bottom: 0 центрирует контент в
+     этих 48px и не меняет суммарную высоту зоны. */
+  padding: 4px 10px;
+  margin-bottom: 0;
+}
+
+/* ---------- граф: zoom/pan, hover, клавиатура, классы узлов ---------- */
+
+/* Drag-панорамирование (.mermaid-wrap): grab/grabbing курсоры; вьюпорт
+   трансформируется translate(pan)+scale — transform-origin 0 0, ширина
+   max-content чтобы масштаб не сжимал раскладку svg. */
+.mermaid-wrap {
+  cursor: grab;
+}
+.mermaid-wrap.dragging {
+  cursor: grabbing;
+}
+.mermaid-viewport {
+  position: relative;
+  /* Фикс ревью 21.12.2026 (M1/M2): viewport — единственный узел, растянутый на
+     всю прокручиваемую область (width: max-content ниже), поэтому его ::before
+     покрывает текстуру по обеим осям и панорамируется вместе с контентом — как
+     старый background-attachment: local на скроллере. isolation: isolate даёт
+     элементу stacking context: тогда z-index:-1 у ::before ложется НАД
+     (прозрачным) фоном обёртки и ПОД svg-графом (in-flow контент рисуется
+     позже). */
+  isolation: isolate;
+  transform-origin: 0 0;
+  width: max-content;
+  /* выделение текста на графе мешает drag-панорамированию */
+  user-select: none;
+}
+
+.mermaid-viewport::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background-image: var(--texture-svg);
+  background-size: 300px 300px;
+  opacity: var(--texture-opacity);
+  pointer-events: none;
+}
+
+.mermaid-toolbar-spacer {
+  flex: 1;
+}
+.mermaid-zoom-pct {
+  align-self: center;
+  min-width: 44px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/*Loading-оверлей пока mermaid.render не вернул svg (pointer-events: none —
+  не мешает drag). */
+.mermaid-loading {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  font-size: 13px;
+  pointer-events: none;
+}
+
+/* Hover-тултип персоны (делегирование в MermaidGraph.tsx). Показ — мгновенный
+   (класс .is-visible, transition 0s); уход мышки с узла — затухание ~1s
+   (правило владельца 20.12): opacity 1→0 за 1s ease, visibility гаснет с
+   задержкой 1s (тултип видим всю фазу затухания, затем hidden). Скрыт по
+   умолчанию opacity:0 + visibility:hidden; pointer-events:none сохранён —
+   тултип не ловит мышь. */
+.mermaid-tip {
+  position: absolute;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 1s ease, visibility 0s linear 1s;
+  z-index: 5;
+  pointer-events: none;
+  max-width: 280px;
+  padding: 6px 9px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.35;
+  box-shadow: var(--shadow-soft);
+}
+.mermaid-tip.is-visible {
+  opacity: 1;
+  visibility: visible;
+  transition: opacity 0s, visibility 0s;
+}
+/* prefers-reduced-motion (штатно): появление/исчезновение тултипа мгновенные,
+   без затухания. */
+@media (prefers-reduced-motion: reduce) {
+  .mermaid-tip {
+    transition: none;
+  }
+  /* Дельта 20.12.2026: панель настроек и поповер языка — без slide/fade. */
+  .settings-backdrop,
+  .settings-drawer,
+  .lang-popover {
+    transition: none;
+  }
+}
+
+/* Поиск в тулбаре графа (волна 1): поле + dropdown результатов. Поле —
+   общий стиль .input: высота 40px и pill-форма — правило .input (ниже по
+   файлу, та же специфичность) побеждает любой более ранний одноблочный
+   хак; именно это поле задаёт высоту полосы тулбара (ревью 20.12: контент
+   полосы центрируется в ней). Dead-правило .mermaid-search-input (30px)
+   удалено как перебиваемое. Dropdown раскрывается вниз ПОВЕРХ графа
+   (absolute), граф не сдвигает. */
+.mermaid-search {
+  position: relative;
+  width: 220px;
+}
+.mermaid-search-list {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 30;
+  max-height: 280px;
+  overflow-y: auto;
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-soft);
+}
+.mermaid-search-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.mermaid-search-item.is-active {
+  background: var(--well);
+}
+.mermaid-search-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mermaid-search-years {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.mermaid-search-empty {
+  padding: 8px 10px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* Чип пути (волна 1): состояние выбора пути в тулбаре — «выберите вторую
+   персону» / «пути нет» / готовый путь с числом рёбер; × — сброс. */
+.mermaid-path-chip {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  align-self: center;
+  height: 30px;
+  padding: 0 4px 0 10px;
+  border: 1px solid var(--union);
+  border-radius: var(--radius-pill);
+  background: var(--panel);
+  color: var(--ink);
+  font-size: 12px;
+}
+.mermaid-path-text {
+  max-width: 340px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mermaid-path-clear {
+  border: 0;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  padding: 2px 6px;
+}
+.mermaid-path-clear:hover {
+  color: var(--ink);
+}
+
+/* Баннер-подсказка масштаба (M3, 20.12): показ при масштабе графа < 40% —
+   подсказка воспользоваться поиском (прыжок поднимет масштаб до 75%).
+   Узкая полоска ПОСЛЕ графа (последний ребёнок фрагмента в MermaidGraph;
+   НЕ absolute-оверлей — не накрывает граф); скрыта условно в JSX — на
+   лейаут не влияет. Токены — как у .mermaid-search-list/.mermaid-tip
+   (--well/--line-strong/--ink); × — стиль .mermaid-path-clear. */
+.graph-scale-hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 10px;
+  border-top: 1px solid var(--line-strong);
+  background: var(--well);
+  color: var(--ink);
+  font-size: 12px;
+}
+.graph-scale-hint-close {
+  border: 0;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  padding: 2px 6px;
+}
+.graph-scale-hint-close:hover {
+  color: var(--ink);
+}
+
+/* Узлы: курсор-рука, hover/keyboard-обводка. */
+.mermaid-wrap .node {
+  cursor: pointer;
+}
+.mermaid-wrap .node:hover rect {
+  stroke-width: 2.5px !important;
+}
+/* Базовая обводка по полу (продуктовое решение): мужчины —
+   синий (--male), женщины — розовый (--female). Правило стоит ДО hover/
+   focus/ftCurrent/kin-подсветок — при равной специфичности и !important
+   побеждает позднее правило в файле, т.е. подсветки перекрывают базовую
+   обводку. Прямоугольники семей — фиолетовая обводка в правиле ftUnion ниже. */
+.mermaid-wrap .node.ftGenderM rect,
+.print-root .node.ftGenderM rect {
+  stroke: var(--male) !important;
+}
+.mermaid-wrap .node.ftGenderF rect,
+.print-root .node.ftGenderF rect {
+  stroke: var(--female) !important;
+}
+.mermaid-wrap .node:focus {
+  outline: none;
+}
+.mermaid-wrap .node:focus rect {
+  stroke: var(--accent) !important;
+  stroke-width: 2.5px !important;
+}
+
+/* Подсветка открытой карточки (ftCurrent) и её круга (ftKin): раньше жил
+   classDef'ом в mermaid-тексте (ре-рендер на каждый клик) — теперь CSS-
+   класс на узле, вешается DOM-ом без ре-рендера. */
+.mermaid-wrap .node.ftCurrent rect {
+  fill: var(--success) !important;
+  stroke: var(--line-strong) !important;
+}
+.mermaid-wrap .node.ftCurrent .nodeLabel,
+.mermaid-wrap .node.ftCurrent span,
+.mermaid-wrap .node.ftCurrent div,
+.mermaid-wrap .node.ftCurrent text {
+  color: #ffffff !important;
+  fill: #ffffff !important;
+}
+/* Якорь в ТЁМНОЙ теме (решение от 20.12, найдено при проверке фичи
+   клика по семье): белый текст по bright --success (#5fbf83) даёт ~2.3:1 —
+   метка 11px нечитабельна; тёмный текст по bright-зелёному ~8:1. Scope —
+   только dark-тема: в light белый по #2e8b57 приемлем (4.3:1). Правило
+   действует и для якоря персоны (та же проблема white-on-bright-green), —
+   это согласованно, не только семья. Специфичность: attribute-селектор
+   считается на уровне класса, поэтому новое правило (0,5,0)/(0,4,1)
+   строго выше белого (0,4,0)/(0,3,1) — победа unconditional, порядок в
+   файле не важен. */
+[data-theme='dark'] .mermaid-wrap .node.ftCurrent .nodeLabel,
+[data-theme='dark'] .mermaid-wrap .node.ftCurrent span,
+[data-theme='dark'] .mermaid-wrap .node.ftCurrent div,
+[data-theme='dark'] .mermaid-wrap .node.ftCurrent text {
+  color: var(--bg) !important;
+  fill: var(--bg) !important;
+}
+/* Плашка якоря в dark — мягкая пастель вместо bright --success (решение
+   20.12): bright-зелёный «съедает» мелкую тёмную метку на union-узлах.
+   Специфичность (0,4,1)/(0,5,1) выше базовых (0,3,1)/(0,4,1) — побеждает
+   независимо от порядка. Печатная копия и light не затрагиваются. */
+[data-theme='dark'] .mermaid-wrap .node.ftCurrent rect,
+[data-theme='dark'] .mermaid-wrap .node.ftUnion.ftCurrent rect {
+  fill: var(--success-soft) !important;
+}
+/* Жирный шрифт метки активного блока (решение владельца 20.12) — обе
+   темы: и bright-зелёный якорь персоны, и union-якорь. classDef ftUnion
+   задаёт только font-size, font-weight не конфликтует. */
+.mermaid-wrap .node.ftCurrent .nodeLabel,
+.mermaid-wrap .node.ftCurrent span,
+.mermaid-wrap .node.ftCurrent div,
+.mermaid-wrap .node.ftCurrent text {
+  font-weight: 700 !important;
+}
+/* Круг открытой персоны по категориям (решение по UI):
+   родители — ПО ПОЛУ, как точки в режиме «данные»: мужчина --male (синий),
+   женщина --female (розовый), пол не задан --unknown; супруг(и) — accent
+   (жёлтый, «как сейчас»), дети — success (зелёный); узлы браков остаются
+   в ftKin (accent). */
+.mermaid-wrap .node.ftKinParentM rect {
+  stroke: var(--male) !important;
+  stroke-width: 2.5px !important;
+}
+.mermaid-wrap .node.ftKinParentF rect {
+  stroke: var(--female) !important;
+  stroke-width: 2.5px !important;
+}
+.mermaid-wrap .node.ftKinParentU rect {
+  stroke: var(--unknown) !important;
+  stroke-width: 2.5px !important;
+}
+.mermaid-wrap .node.ftKinChild rect {
+  stroke: var(--success) !important;
+  stroke-width: 2.5px !important;
+}
+.mermaid-wrap .node.ftKinSpouse rect {
+  stroke: var(--accent) !important;
+  stroke-width: 2.5px !important;
+}
+.mermaid-wrap .node.ftKin rect {
+  stroke: var(--accent) !important;
+  stroke-width: 2.5px !important;
+}
+.mermaid-wrap .ftEdgeKin,
+.mermaid-wrap .ftEdgeKin path {
+  stroke: var(--accent) !important;
+  stroke-width: 2px !important;
+}
+
+/* Узлы браков: спокойный фон и УМЕНЬШЕННЫЙ шрифт (решение по UI);
+   правило работает и в печати (.print-root). */
+.mermaid-wrap .node.ftUnion rect,
+.print-root .node.ftUnion rect {
+  fill: var(--well) !important;
+  stroke: var(--union) !important;
+}
+/* Узел брака в круге открытой персоны — accent по алгоритму 17.12.2026
+   («узлы браков остаются в ftKin»); специфичность выше базового правила
+   ftUnion, поэтому фиолетовая обводка уступает выделению. */
+.mermaid-wrap .node.ftUnion.ftKin rect {
+  stroke: var(--accent) !important;
+  stroke-width: 2.5px !important;
+}
+/* Якорь выбранной семьи (решение владельца 20.12, клик по семье): ftCurrent
+   на union-узле ДОЛЖЕН побеждать базовый ftUnion — без этого правила при
+   равной специфичности (0,3,1) и !important побеждает позднее правило
+   ftUnion, и якорь визуально неотличим от обычного узла брака. Здесь
+   специфичность (0,4,1) > (0,3,1) — порядок в файле не важен. Печать не
+   затрагивается: динамические классы в print-root не попадают. */
+.mermaid-wrap .node.ftUnion.ftCurrent rect {
+  fill: var(--success) !important;
+  stroke: var(--line-strong) !important;
+}
+.mermaid-wrap .node.ftUnion .nodeLabel,
+.mermaid-wrap .node.ftUnion span,
+.mermaid-wrap .node.ftUnion div,
+.mermaid-wrap .node.ftUnion text,
+.print-root .node.ftUnion .nodeLabel,
+.print-root .node.ftUnion span,
+.print-root .node.ftUnion div,
+.print-root .node.ftUnion text {
+  font-size: 11px !important;
+}
+
+/* Путь между двумя персонами (волна 1, 20.12.2026): ftPath — узлы,
+   ftEdgePath — рёбра кратчайшего пути (BFS — components/graphPath.ts,
+   вешает applyHighlight без ре-рендера). Цвет — --union (существует в обеих
+   темах: #a78bfa dark / #7e57c2 light), сплошная 3px — жирнее ftEdgeKin
+   (2px), путь читается сверху. Позиция в файле — ПОСЛЕ всех подсветок
+   (ftKin/ftEdgeKin/ftUnion/ftCurrent): при равной специфичности и
+   !important побеждает позднее правило, поэтому ftPath перекрывает обводку
+   пола (ftGenderM/F), ftCurrent и даже ftUnion.ftKin; ftEdgePath перекрывает
+   ftEdgeKin. Печатная копия (.print-root) динамические классы НЕ получает
+   (decorate interactive=false, applyHighlight трогает только main-контейнер)
+   — отдельных правил для печати не нужно, печать идёт чистым графом. */
+.mermaid-wrap .node.ftPath rect {
+  stroke: var(--union) !important;
+  stroke-width: 3px !important;
+}
+.mermaid-wrap .node.ftUnion.ftPath rect {
+  stroke: var(--union) !important;
+  stroke-width: 3px !important;
+}
+.mermaid-wrap .ftEdgePath,
+.mermaid-wrap .ftEdgePath path {
+  stroke: var(--union) !important;
+  stroke-width: 3px !important;
+}
+
+/* Печать графа: LIGHT-копия mermaid в .print-root (рендерит MermaidGraph).
+   На экране копия скрыта; @media print — техника visibility: страница
+   полностью скрывается, видна только копия. Копия позиционируется absolute
+   в начале потока — layout скрытого контента (visibility не убирает место
+   в layout) не вытесняет копию на пустые страницы; height: auto +
+   max-width: none !important — граф во всю ширину страницы. */
+.print-root {
+  display: none;
+  /* Печатная копия всегда LIGHT-тема mermaid (theme 'default'): переменные
+     темы для неё переопределяются светлыми значениями. В тёмной теме
+     --well ≈ чёрный (#10151d), и плашки браков окрашивались в чёрный при
+     предпросмотре печати (баг 17.12). */
+  --well: #ece8e0;
+  --line-strong: #b9b2a6;
+}
+
+@media print {
+  body * {
+    visibility: hidden;
+  }
+  /* visibility не скрывает background САМОГО body (аудит P1, 20.12):
+     в тёмной теме лист выхода чёрный при включённом «фоновом рисунке».
+     Явно белый фон страницы печати. */
+  html,
+  body {
+    background: #ffffff !important;
+  }
+  .print-root,
+  .print-root * {
+    visibility: visible;
+  }
+  .print-root {
+    display: block;
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    height: auto;
+    /* план 0.4: белый и на самом print-root — фон .print-root может
+       перекрыть body при частичном рендере */
+    background: #ffffff;
+  }
+  .print-root svg {
+    max-width: none !important;
+    height: auto;
+  }
+}
+
+/* Ошибка рендера — pre «текст вместо схемы» (сообщение + полный renderText) */
+.mermaid-error {
+  position: relative; /* над слоем текстуры */
+  margin: 0;
+  padding: 16px;
+  color: var(--danger);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* ---------- статусы ---------- */
+
+.app-status {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--muted);
+  padding: 24px;
+  text-align: center;
+}
+
+.app-status-error {
+  color: var(--ink);
+}
+
+.app-status code {
+  background: var(--well);
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
+/* ============ Кнопки (перенос legacy style.css:170-230, .icon-btn:457-473)
+   Под переменные этой темы: --bg-card→--panel, --black→--well,
+   --btn-dark-ink→--bg, --bg-frame→--panel. ============ */
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 18px;
+  border-radius: var(--radius-pill);
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 400;
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition: background-color 160ms ease, border-color 160ms ease, transform 120ms ease;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.btn:active {
+  transform: scale(0.98);
+}
+
+.btn-black {
+  background: var(--well);
+  color: var(--ink);
+  border-color: var(--line-strong);
+}
+
+.btn-black:hover {
+  background: var(--panel);
+}
+
+.btn-outline {
+  background: var(--panel);
+  color: var(--ink);
+  border-color: var(--line-strong);
+}
+
+.btn-outline:hover {
+  border-color: var(--ink);
+}
+
+.btn-ghost {
+  background: transparent;
+  color: var(--muted);
+  padding: 0 10px;
+}
+
+.btn-ghost:hover {
+  color: var(--ink);
+}
+
+.btn-sm {
+  height: 30px;
+  padding: 0 12px;
+  font-size: 12px;
+}
+
+.icon-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: none;
+  background: transparent;
+  color: var(--ink);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 150ms ease;
+}
+
+.icon-btn:hover {
+  background: var(--panel);
+}
+
+/* ============ Person Card Drawer (legacy style.css:492-694)
+   --bg-card→--panel, --input-bg→--well, --ink-input→--ink,
+   --placeholder→--muted, --bg-banner→--panel. ============ */
+
+.drawer {
+  position: fixed;
+  top: 66px;
+  right: 16px;
+  bottom: 16px;
+  width: 370px;
+  max-width: calc(100vw - 32px);
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-card);
+  display: flex;
+  flex-direction: column;
+  z-index: 40;
+  transform: translateX(calc(100% + 24px));
+  opacity: 0;
+  pointer-events: none;
+  transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease;
+}
+
+.drawer.open {
+  transform: translateX(0);
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* D2 (волна 2, план Кима): на десктопе drawer — НЕ overlay-панель поверх
+   графа, а колонка layout внутри .graph-layout (App.tsx). Закрыт → width:0
+   (свёрнут в ноль, контент скрыт overflow:hidden); открыт → фиксированная
+   370px-колонка во всю высоту (stretch флекс-контейнера). Переход — по
+   ширине, тем же таймингом, что и у слайда overlay-версии. position:relative
+   вместо fixed: top/right/bottom базового правила гасятся в auto, иначе
+   смещали бы колонку. Пан/зум графа при открытии/закрытии НЕ пересчитывается
+   (fitView не вызывается, ResizeObserver нет) — transform .mermaid-viewport
+   сохраняется (условие D2). Мобильный full-screen sheet (M2, max-width:767px)
+   не затрагивается: брейкпоинты взаимоисключающие. */
+@media (min-width: 768px) {
+  .drawer {
+    position: relative;
+    top: auto;
+    right: auto;
+    bottom: auto;
+    width: 0;
+    min-width: 0;
+    overflow: hidden;
+    border: none;
+    border-radius: 0;
+    transform: none;
+    transition: width 280ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease;
+  }
+
+  .drawer.open {
+    width: 370px;
+    /* Разделитель только слева: колонка прижата к правому краю вьюпорта,
+       правая/верхняя/нижняя граница рисовалась бы в край экрана. */
+    border: none;
+    border-left: 1px solid var(--line-strong);
+    transform: none;
+  }
+}
+
+.drawer-header {
+  padding: 18px 20px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--line);
+}
+
+.drawer-title {
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.4px;
+}
+
+.drawer-title-group {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.drawer-gender-badge {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  padding: 2px 8px;
+  white-space: nowrap;
+}
+
+/* D1 (волна 2, P0): шапка drawer'а — кнопка «Править» в режиме просмотра +
+ * крестик. Кнопка — как .btn-outline .btn-sm (паттерн DataScreen). */
+.drawer-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.drawer-edit-btn {
+  white-space: nowrap;
+}
+
+/* D1 п.2: read-only представление полей в режиме просмотра (паритет feed-*
+ * в PersonFeed: подписи muted, значения ink). */
+.view-info {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.view-info-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.view-info-label {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.view-info-value {
+  font-size: 13px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.drawer-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+/* Avatar Editor in Drawer */
+.avatar-section {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.avatar-preview {
+  /* Дельта 20.12.2026 (настройки): диаметр «фото-кружка» — circle_size
+     (80–200, дефолт настройки 124); фолбэк 84px = прежний вид до применения. */
+  width: var(--circle-size, 84px);
+  height: var(--circle-size, 84px);
+  border-radius: 50%;
+  background: var(--well);
+  border: 1px solid var(--line-strong);
+  overflow: hidden;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 6px;
+}
+
+.avatar-preview.has-photo {
+  padding: 0;
+}
+
+.avatar-preview img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  filter: sepia(15%);
+}
+
+.avatar-preview-text {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink);
+  line-height: 1.2;
+}
+
+.avatar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* Form Fields */
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.field-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.field label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.input,
+.textarea {
+  width: 100%;
+  background: var(--well);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 14px;
+  outline: none;
+  transition: border-color 150ms ease;
+  user-select: text;
+}
+
+.input {
+  height: 40px;
+  padding: 0 16px;
+  border-radius: var(--radius-pill);
+}
+
+.textarea {
+  min-height: 84px;
+  padding: 12px 16px;
+  border-radius: 16px;
+  resize: vertical;
+  line-height: 1.45;
+}
+
+.input::placeholder,
+.textarea::placeholder {
+  color: var(--muted);
+}
+
+.input:focus,
+.textarea:focus {
+  border-color: var(--ink);
+}
+
+/* Add Relative Section */
+.relatives-section {
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.relatives-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.relatives-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.rel-btn {
+  height: 34px;
+  padding: 0 8px;
+  font-size: 13px;
+  background: var(--bg);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-pill);
+  color: var(--ink);
+  cursor: pointer;
+  font-family: inherit;
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+
+.rel-btn:hover {
+  border-color: var(--ink);
+  background: var(--panel);
+}
+
+/* Союзы и браки (PersonDrawer, дельта 18.12.2026) */
+.union-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius, 8px);
+  background: var(--panel);
+}
+
+.union-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.union-partner {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.union-del {
+  color: var(--muted);
+}
+
+.union-save {
+  align-self: flex-start;
+}
+
+.union-empty {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.drawer-footer {
+  padding: 14px 20px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+/* D1: «Удалить» — слева футера, «Отмена»/«Сохранить» — справа. */
+.drawer-delete-btn {
+  margin-right: auto;
+}
+
+.file-input-hidden {
+  display: none;
+}
+
+/* D1 (волна 2): общий диалог подтверждения (ConfirmDialog) — удаление персоны
+ * (drawer с графа и лента «Данные») и подтверждение закрытия edit-drawer без
+ * сохранения. Над drawer'ом (z-index 40) и модалок просмотра (60): диалог
+ * всегда самый верхний слой. Дефолтный фокус — «Отмена» (ConfirmDialog). */
+.confirm-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  background: var(--shadow-hard);
+  backdrop-filter: blur(2px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.confirm-card {
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-card);
+  box-shadow: 0 24px 64px var(--shadow-hard);
+  padding: 18px 20px;
+  max-width: min(420px, 94vw);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.confirm-text {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ink);
+}
+
+.confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* Опасное подтверждение (план D1 п.3): кнопка confirm в var(--danger). */
+.btn-danger {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #ffffff;
+}
+
+.btn-danger:hover {
+  filter: brightness(1.1);
+}
+
+.btn-danger:focus-visible {
+  outline: 2px solid var(--danger);
+  outline-offset: 2px;
+}
+
+/* ============ Media section (drawer) (legacy style.css:696-805) ============ */
+
+.media-section {
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.media-heading {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.media-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  gap: 8px;
+}
+
+.media-tile {
+  position: relative;
+  aspect-ratio: 1 / 1;
+  max-width: 140px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-strong);
+  background: var(--bg);
+  overflow: hidden;
+  cursor: pointer;
+  transition: border-color 150ms ease, transform 150ms ease;
+}
+
+.media-tile:hover {
+  border-color: var(--ink);
+  transform: translateY(-1px);
+}
+
+.media-tile img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  filter: sepia(12%);
+  display: block;
+  pointer-events: none;
+}
+
+.media-tile-icon {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px;
+  color: var(--muted);
+  text-align: center;
+}
+
+.media-tile-icon span {
+  font-size: 11px;
+  line-height: 1.25;
+  color: var(--ink);
+  word-break: break-word;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.media-tile-delete {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: none;
+  background: rgba(5, 5, 5, 0.55);
+  color: #ffffff;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  transition: opacity 150ms ease, background-color 150ms ease;
+}
+
+.media-tile:hover .media-tile-delete,
+.media-tile-delete:focus-visible {
+  opacity: 1;
+}
+
+.media-tile-delete:hover {
+  background: var(--danger);
+}
+
+/* Рамки просмотра медиа (outline — не сдвигает layout сетки, в отличие от
+   border): зелёная — медиа уже смотрели в этой сессии; красная — открыто
+   прямо сейчас. Приоритет у active: в разметке классы взаимоисключающие. */
+.media-tile-viewed {
+  outline: 2px solid var(--success);
+}
+
+.media-tile-active {
+  outline: 2px solid var(--danger);
+}
+
+.media-empty {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.media-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* ============ Модалка drawer'а (legacy style.css:889-1004) ============ */
+
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: var(--shadow-hard);
+  backdrop-filter: blur(2px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.modal-card {
+  position: relative; /* опора для абсолютно спозиционированных стрелок просмотрщика */
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-card);
+  box-shadow: 0 24px 64px var(--shadow-hard);
+  max-width: min(920px, 94vw);
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.modal-header {
+  padding: 14px 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.modal-title {
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: -0.3px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Группа кнопок в шапке модалки (разворот / перенос в ленту / закрыть):
+   компактный зазор. группу прижимает вправо margin-right: auto счётчика. */
+.modal-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.modal-body {
+  padding: 18px;
+  overflow: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.modal-body.modal-body-text {
+  display: block;
+}
+
+.modal-image {
+  max-width: 88vw;
+  max-height: 78vh;
+  object-fit: contain;
+  border-radius: var(--radius-sm);
+  filter: sepia(10%);
+  transition: transform 0.25s ease;
+}
+
+.modal-video {
+  max-width: 88vw;
+  max-height: 78vh;
+  border-radius: var(--radius-sm);
+  background: #000;
+}
+
+.modal-body-pdf {
+  display: block;
+  padding: 0;
+}
+
+/* Сцена картинки просмотрщика: абсолютное центрирование + драг/зум.
+   Сцена занимает всё тело; картинка центрируется translate(-50%,-50%),
+   ограничения (max-w/max-h) ставит инлайном ViewerImageStage с учётом
+   поворота. Перетаскивание гасит transition, поворот — оставляет. */
+.modal-body.modal-body-viewer {
+  position: relative;
+  overflow: hidden;
+  display: block;
+  padding: 0;
+  height: 74vh;
+}
+
+.modal-card-fullscreen .modal-body-viewer {
+  height: auto;
+}
+
+.viewer-stage {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  cursor: grab;
+}
+
+.viewer-stage.dragging {
+  cursor: grabbing;
+}
+
+.viewer-stage .modal-image {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+}
+
+.viewer-stage.dragging .modal-image {
+  transition: none;
+}
+
+.modal-pdf {
+  display: block;
+  width: 100%;
+  height: 74vh;
+  border: 0;
+}
+
+/* Полноэкранный просмотрщик: карточка занимает весь вьюпорт (100dvh — для
+   мобильных браузеров с динамической адресной строкой). Тело растягивается
+   на оставшуюся высоту, медиа (img/video/iframe/pdf) — на доступную область
+   с сохранением пропорций. Обычный режим не затрагивается. */
+.modal-card-fullscreen {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  border-radius: 0;
+}
+
+.modal-card-fullscreen .modal-body {
+  flex: 1;
+  min-height: 0;
+}
+
+.modal-card-fullscreen .modal-image,
+.modal-card-fullscreen .modal-video {
+  max-width: 100%;
+  max-height: 100%;
+}
+
+.modal-card-fullscreen .modal-pdf {
+  height: 100%;
+}
+
+/* Навигация просмотрщика медиа (лента + drawer): круглые стрелки по бокам
+   modal-card, счётчик «N / M» в шапке рядом с заголовком. */
+.viewer-nav {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  border: 1px solid var(--line-strong);
+  background: rgba(5, 5, 5, 0.55);
+  color: #ffffff;
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 2;
+  transition: background-color 150ms ease;
+}
+
+.viewer-nav:hover {
+  background: rgba(5, 5, 5, 0.85);
+}
+
+.viewer-nav-prev {
+  left: 8px;
+}
+
+.viewer-nav-next {
+  right: 8px;
+}
+
+.viewer-counter {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  /* Прижать счётчик к заголовку: auto-margin перекрывает space-between шапки. */
+  margin-right: auto;
+}
+
+/* Инлайн-вариант стрелок (шапка инлайн-блока PDF ленты): не абсолютный,
+   компактный — стоит в строке заголовка рядом со счётчиком. */
+.viewer-nav-inline {
+  position: static;
+  transform: none;
+  width: 26px;
+  height: 26px;
+  font-size: 16px;
+  flex: none;
+}
+
+/* Сворачиваемый блок инлайн-PDF прямо в полотне ленты (PersonFeed). */
+.feed-pdf-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+}
+
+.feed-pdf-block-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.feed-pdf-block-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Инлайн-навигация PDF-блока ленты: ‹ счётчик › в шапке блока. */
+.feed-pdf-inline-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.feed-pdf-inline-nav .viewer-counter {
+  margin-right: 0;
+}
+
+.feed-pdf-inline {
+  display: block;
+  width: 100%;
+  /* Высота подгоняется под видимую часть ленты: при прокрутке до низа блок
+     ЦЕЛИКОМ (шапка с заголовком и кнопкой «Свернуть» + iframe) помещается
+     между прибитой шапкой ленты (.feed-header, sticky) и нижним паддингом.
+     279px = топбар приложения (52) + липкая .feed-header (111: аватар+имя) +
+     нижний паддинг .feed-body (56) + обвязка блока (60: паддинги+рамка+gap+шапка).
+     Если меняются высота топбара, паддинги или шапка ленты — этот calc пересчитать. */
+  height: calc(100vh - 279px);
+  min-height: 200px;
+  border: 0;
+}
+
+.modal-text {
+  user-select: text;
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-width: 88vw;
+  max-height: 70vh;
+  overflow: auto;
+  background: var(--well);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 14px 16px;
+  margin: 0;
+}
+
+.modal-picker-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 84px);
+  gap: 10px;
+  justify-content: center;
+}
+
+.modal-picker-item {
+  width: 84px;
+  height: 84px;
+  border-radius: 50%;
+  border: 2px solid var(--line-strong);
+  overflow: hidden;
+  cursor: pointer;
+  padding: 0;
+  background: var(--well);
+  transition: border-color 150ms ease, transform 150ms ease;
+}
+
+.modal-picker-item:hover {
+  border-color: var(--ink);
+  transform: scale(1.04);
+}
+
+.modal-picker-item img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  filter: sepia(15%);
+}
+
+/* ============ Toasts (legacy style.css:1006-1042; --btn-dark→--ink/--bg) ============ */
+
+.toast-stack {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  z-index: 80;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.toast {
+  background: var(--ink);
+  color: var(--bg);
+  font-size: 13px;
+  padding: 10px 18px;
+  border-radius: var(--radius-pill);
+  box-shadow: 0 8px 24px var(--shadow-hard);
+  max-width: min(480px, 90vw);
+  opacity: 0;
+  transform: translateY(8px);
+  transition: opacity 200ms ease, transform 200ms ease;
+}
+
+.toast.toast-show {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.toast.toast-leave {
+  opacity: 0;
+  transform: translateY(8px);
+}
+
+.toast.toast-error {
+  background: var(--danger);
+  color: #ffffff;
+}
+
+/* ============ Переключатель вида (топбар: Данные ↔ Граф) ============ */
+
+.view-toggle {
+  display: inline-flex;
+  padding: 3px;
+  gap: 2px;
+  background: var(--well);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+}
+
+.view-toggle-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  padding: 5px 16px;
+  border-radius: var(--radius-pill);
+  cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease;
+  white-space: nowrap;
+}
+
+.view-toggle-btn:hover {
+  color: var(--ink);
+}
+
+.view-toggle-btn.is-active {
+  background: var(--panel);
+  color: var(--ink);
+  box-shadow: 0 1px 2px var(--shadow-soft);
+}
+
+/* Правая группа топбара: переключатель темы + переключатель вида. */
+.topbar-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+/* Круглая кнопка темы (☀/☾): палитра топбара (--well фон, --line рамка),
+   hover как у .view-toggle-btn:hover. Тема persists на бэкенде (PATCH
+   /api/ui/settings), кнопка лишь отражает текущее значение state. */
+.theme-toggle-btn {
+  appearance: none;
+  border: 1px solid var(--line);
+  background: var(--well);
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1;
+  /* hit-area ≥ 32×32 (дизайн-ревью, план 0.1.3) */
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-pill);
+  cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+.theme-toggle-btn:hover {
+  background: var(--panel);
+  color: var(--ink);
+}
+
+.theme-toggle-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* ============ TreeSwitcher — макро-переключатель деревьев (запрос 13.12)
+   Одна БД → много деревьев. Пилюля-триггер в топбаре + выпадающее меню
+   (список / создать / переименовать / удалить). Палитра — те же переменные. */
+
+.tree-switcher {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+.tree-switcher-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 220px;
+  padding: 5px 10px;
+  background: var(--well);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+
+.tree-switcher-trigger:hover {
+  border-color: var(--line-strong);
+}
+
+.tree-switcher-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tree-switcher-count {
+  flex-shrink: 0;
+  min-width: 18px;
+  padding: 0 5px;
+  background: var(--line);
+  border-radius: var(--radius-pill);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 18px;
+  text-align: center;
+}
+
+.tree-switcher-chevron {
+  display: inline-flex;
+  flex-shrink: 0;
+  color: var(--muted);
+}
+
+.tree-switcher-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 50;
+  min-width: 280px;
+  max-width: 340px;
+  padding: 6px;
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-card);
+  box-shadow: 0 8px 24px var(--shadow-hard);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tree-switcher-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+.tree-switcher-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: var(--radius-sm);
+}
+
+.tree-switcher-item.is-current {
+  background: var(--well);
+}
+
+.tree-switcher-item-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 9px;
+  background: transparent;
+  border: none;
+  color: var(--ink);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+}
+
+.tree-switcher-item-main:hover {
+  background: var(--panel);
+}
+
+.tree-switcher-item.is-current .tree-switcher-item-main:hover {
+  background: transparent;
+}
+
+.tree-switcher-item-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.tree-switcher-item.is-current .tree-switcher-item-name {
+  color: var(--accent);
+}
+
+.tree-switcher-item-count {
+  flex-shrink: 0;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.tree-switcher-item-actions {
+  display: inline-flex;
+  flex-shrink: 0;
+  gap: 2px;
+  padding-right: 4px;
+}
+
+.tree-switcher-item-actions .icon-btn {
+  width: 26px;
+  height: 26px;
+  color: var(--muted);
+}
+
+.tree-switcher-item-actions .icon-btn:hover {
+  color: var(--ink);
+  background: var(--well);
+}
+
+.tree-switcher-del:hover {
+  color: var(--danger);
+}
+
+.tree-switcher-editor {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px;
+}
+
+.tree-switcher-input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 9px;
+  background: var(--well);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 13px;
+}
+
+.tree-switcher-input:focus {
+  outline: none;
+  border-color: var(--line-strong);
+}
+
+.tree-switcher-footer {
+  border-top: 1px solid var(--line);
+  padding-top: 4px;
+}
+
+.tree-switcher-add {
+  width: 100%;
+  padding: 7px 9px;
+  background: transparent;
+  border: none;
+  border-radius: var(--radius-sm);
+  color: var(--accent);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.tree-switcher-add:hover {
+  background: var(--well);
+}
+
+/* ============ Экран «Данные» (наполнение БД + карточки, запрос 13.12)
+   Чистый фон без текстуры — «чистое поле» под работу с данными. ============ */
+
+/* ===== Экран «Данные»: две панели — колонка списка (слева) + лента (справа) ===== */
+
+.data-screen {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: row;
+  background: var(--bg);
+}
+
+/* Левая колонка: список людей, прибит к левому краю. */
+.data-sidebar {
+  width: 300px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-right: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.data-sidebar-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 18px 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+/* Плашка поиска по ФИО сверху списка людей (требование):
+   input + кнопка очистки; фильтр накладывается на список на лету. */
+.data-sidebar-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.data-sidebar-search .input {
+  flex: 1;
+  min-width: 0;
+}
+
+.data-sidebar-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 14px 24px;
+}
+
+/* Сайзер: перетаскиваемая вертикальная ручка между колонкой и лентой — тянем,
+   чтобы менять ширину списка людей (запрос 14.12: колонка была узка, имена не влезали). */
+.data-resizer {
+  flex: 0 0 6px;
+  cursor: col-resize;
+  position: relative;
+  background: transparent;
+  touch-action: none;
+  transition: background-color 150ms ease;
+}
+
+.data-resizer::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 2px;
+  height: 28px;
+  border-radius: 2px;
+  background: var(--line-strong);
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+
+.data-resizer:hover,
+.data-resizer--active {
+  background: var(--well);
+}
+
+.data-resizer:hover::after,
+.data-resizer--active::after {
+  opacity: 1;
+}
+
+.data-resizer:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.data-screen-heading {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  min-width: 0;
+}
+
+.data-screen-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.data-screen-count {
+  color: var(--muted);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.data-screen-empty-hint {
+  font-size: 13px;
+  opacity: 0.85;
+  line-height: 1.5;
+}
+
+/* Правая часть: персональная лента выбранного человека. */
+.data-feed {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  background: var(--bg);
+}
+
+.data-feed--empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.data-feed-empty-inner {
+  max-width: 420px;
+  padding: 24px;
+  text-align: center;
+  color: var(--muted);
+  line-height: 1.6;
+}
+
+.data-feed-empty-title {
+  margin: 0 0 8px;
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.data-feed-empty-hint {
+  margin: 0;
+  font-size: 13px;
+  opacity: 0.85;
+}
+
+/* Список людей: строка-кружок с точкой пола, именем и мета-инфой. */
+
+.people-list {
+  list-style: none;
+  margin: 0 auto;
+  padding: 0;
+  max-width: 720px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.person-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 14px;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 150ms ease, background-color 150ms ease, transform 120ms ease;
+}
+
+.person-row:hover {
+  border-color: var(--line-strong);
+  background: var(--well);
+}
+
+.person-row:active {
+  transform: scale(0.995);
+}
+
+.person-row-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--unknown);
+}
+
+.person-row-dot--m {
+  background: var(--male);
+}
+
+.person-row-dot--f {
+  background: var(--female);
+}
+
+/* Текстовая колонка плашки: 1-я строка — ФИО, 2-я — мета (роль · годы).
+   Запрос 14.12: двухстрочные плашки вместо «имя слева / мета справа». */
+.person-row-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.person-row-name {
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.person-row-meta {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Активная строка списка — человек, выбранный для ленты. */
+.person-row--active {
+  border-color: var(--accent);
+  background: var(--well);
+}
+
+/* ===== PersonFeed — персональная лента человека ===== */
+
+/* Шапка: аватар + имя + кнопка редактирования. Прибита к верху при скролле. */
+.feed-header {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 18px 28px 14px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+
+.feed-header-main {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-width: 0;
+}
+
+.feed-avatar {
+  width: 64px;
+  height: 64px;
+}
+
+.feed-header-text {
+  min-width: 0;
+}
+
+.feed-name {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.feed-subtitle {
+  display: flex;
+  gap: 10px;
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.feed-edit-toggle {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Пара кнопок в шапке в режиме правки: «Отмена» + «Сохранить». */
+.feed-header-actions {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Тело ленты: колонка блоков. */
+.feed-body {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  padding: 22px 28px 56px;
+}
+
+/* Общая панель редактирования (стиль WordPress): поля + аватар + удаление. */
+.feed-edit-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 16px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+}
+
+.feed-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.feed-edit-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.feed-delete-btn {
+  margin-left: auto;
+}
+
+/* Блок ленты. */
+.feed-block {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.feed-block-title {
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+}
+
+/* Биография / описание. */
+.feed-bio-input {
+  min-height: 130px;
+  resize: vertical;
+}
+
+.feed-bio {
+  margin: 0;
+  line-height: 1.6;
+  color: var(--ink);
+  white-space: pre-wrap;
+}
+
+.feed-bio--empty {
+  color: var(--muted);
+  font-style: italic;
+}
+
+/* Блоки биографии (дельта контракта 15.12.2026): просмотр + редактор. */
+.feed-bio-blocks {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+/* Маленький ненавязчивый разделитель между био-блоками: hairline вместо рамки. */
+.feed-bio-block + .feed-bio-block {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(127, 127, 127, 0.16);
+}
+
+.feed-bio-block--summary .feed-bio {
+  font-weight: 600;
+}
+
+.feed-bio-cat {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  margin-bottom: 2px;
+}
+
+.feed-bio-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.feed-bio-edit-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border: 1px solid rgba(127, 127, 127, 0.25);
+  border-radius: 8px;
+  padding: 8px;
+}
+
+.feed-bio-edit-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.feed-bio-edit-move {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.feed-bio-del {
+  color: #e06c75;
+}
+
+/* Родственники: строки «метка — чипы». */
+.feed-relatives {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.feed-rel {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.feed-rel-label {
+  width: 92px;
+  flex-shrink: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.feed-rel-val {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.feed-rel-none {
+  color: var(--muted);
+}
+
+.feed-rel-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 11px;
+  background: var(--well);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 13px;
+  cursor: default;
+}
+
+button.feed-rel-chip {
+  cursor: pointer;
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+
+button.feed-rel-chip:hover {
+  border-color: var(--accent);
+  background: var(--panel);
+}
+
+.feed-rel-add {
+  margin-top: 4px;
+}
+
+.feed-rel-unlink {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 150ms ease, color 150ms ease;
+}
+
+.feed-rel-unlink:hover {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.feed-spouse-select {
+  max-width: 200px;
+  padding: 3px 8px;
+  background: var(--bg);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-pill);
+  color: var(--ink);
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.feed-spouse-select:hover {
+  border-color: var(--accent);
+}
+
+/* ============ Мобильная раскладка (волна 2: M1/M2/M4) ============ */
+
+/* Кнопка «← К списку» существует только в мобильной stack-навигации; на
+   десктопе скрыта (базовое правило вне медиазапроса). */
+.data-back-btn {
+  display: none;
+}
+
+/* Единственный брейкпоинт проекта (план M1: «больше не плодить»). Все
+   мобильные правила волн 2 — здесь. */
+@media (max-width: 767px) {
+  /* --- M4: топбар — имя семьи и статистика скрыты, кнопка темы в вьюпорте --- */
+  .topbar {
+    padding: 8px 10px;
+    gap: 8px;
+  }
+
+  .family-name {
+    display: none;
+  }
+
+  .tree-meta {
+    display: none;
+  }
+
+  .tree-switcher-trigger {
+    max-width: 40vw;
+  }
+
+  .view-toggle {
+    padding: 2px;
+    gap: 0;
+  }
+
+  .view-toggle-btn {
+    padding: 5px 10px;
+    font-size: 12px;
+  }
+
+  /* --- M1: «Данные» = stack-навигация «список ↔ лента» (один экран за раз) --- */
+  .data-screen {
+    flex-direction: column;
+  }
+
+  .data-sidebar {
+    /* inline-ширина сайзера перекрывается полной шириной экрана */
+    width: 100% !important;
+    border-right: none;
+    /* M1: сайдбар — собственный скролл-контейнер списка. Без flex-grow он
+       растягивался на всю высоту контента (скроллилось тело страницы), и
+       listScrollRef-восстановление «← К списку» привязывалось не к тому
+       элементу. flex:1 + min-height:0 прибивают сайдбар к остатку вьюпорта,
+       тогда .data-sidebar-list (flex:1; min-height:0; overflow-y:auto) скроллит
+       список сам, а позиция возврата не сбрасывается. */
+    flex: 1;
+    min-height: 0;
+  }
+
+  .data-resizer {
+    display: none;
+  }
+
+  .data-feed {
+    display: none;
+  }
+
+  .data-back-btn {
+    display: inline-flex;
+    align-self: flex-start;
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    margin: 10px 12px 0;
+    background: var(--bg);
+  }
+
+  /* Экран ленты: список скрыт, лента на всю ширину */
+  .data-screen--stack .data-sidebar {
+    display: none;
+  }
+
+  .data-screen--stack .data-feed {
+    display: block;
+  }
+
+  /* --- M2: drawer = full-screen sheet --- */
+  .drawer {
+    inset: 0;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: 100vw;
+    max-width: 100vw;
+    height: 100dvh;
+    border: none;
+    border-radius: 0;
+  }
+
+  /* Формы строго в одну колонку: пары «Мать/Отец», «Роль/Годы жизни»
+     складываются вертикально (план M2). */
+  .field-row {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ---------- Язык: глобус-поповер (дельта 20.12.2026, i18n) ---------- */
+
+/* Обёртка кнопки глобуса: позиционный контекст для поповера (absolute под
+   кнопкой, правый край). Заработок — как у .mermaid-search (relative-обёртка). */
+.lang-pop-wrap {
+  position: relative;
+}
+
+.lang-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 60;
+  min-width: 168px;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  box-shadow: 0 10px 28px var(--shadow-hard);
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(-4px);
+  transition: opacity 160ms ease, transform 160ms ease, visibility 160ms;
+}
+
+.lang-popover.open {
+  opacity: 1;
+  visibility: visible;
+  transform: none;
+}
+
+.lang-popover-item {
+  border: none;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  padding: 8px 12px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.lang-popover-item:hover {
+  background: var(--well);
+}
+
+.lang-popover-item.active {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+/* ---------- Панель настроек: правый drawer (дельта 20.12.2026) ---------- */
+
+/* Подложка затемнения: fade 240ms вместе с drawer'ом; клик — закрытие. */
+.settings-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  background: rgba(5, 7, 10, 0.5);
+  backdrop-filter: blur(2px);
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 240ms ease, visibility 240ms;
+}
+
+.settings-backdrop.open {
+  opacity: 1;
+  visibility: visible;
+}
+
+/* Drawer: glass-blur над контентом, hairline-рамка слева, slide+fade 240ms
+   (reduced-motion — мгновенно, см. блок выше). На <768px — full-screen sheet
+   (образец PersonDrawer, @media max-width:767px ниже). */
+.settings-drawer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 71;
+  width: min(400px, 100vw);
+  display: flex;
+  flex-direction: column;
+  background: color-mix(in srgb, var(--panel) 82%, transparent);
+  backdrop-filter: blur(18px) saturate(1.25);
+  border-left: 1px solid color-mix(in srgb, var(--ink) 12%, transparent);
+  box-shadow: -12px 0 40px var(--shadow-soft);
+  transform: translateX(28px);
+  opacity: 0;
+  visibility: hidden;
+  transition: transform 240ms ease, opacity 240ms ease, visibility 240ms;
+}
+
+.settings-drawer.open {
+  transform: none;
+  opacity: 1;
+  visibility: visible;
+}
+
+.settings-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 18px 20px 12px;
+}
+
+.settings-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.settings-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 4px 20px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+/* Секция-карточка: small-caps заголовок (uppercase + трекинг — надёжно для
+   кириллицы), контролы внутри — столбик. */
+.settings-section {
+  background: color-mix(in srgb, var(--panel) 55%, var(--well));
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.settings-section-title {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.14em;
+  color: var(--muted);
+}
+
+.settings-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.settings-row-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.settings-row-inline {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.settings-label {
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.settings-value {
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.settings-hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+/* Сегмент-контрол (тема, шрифт, язык): паттерн .view-toggle топбара. */
+.settings-seg {
+  display: inline-flex;
+  align-items: stretch;
+  gap: 2px;
+  padding: 3px;
+  width: fit-content;
+  background: var(--well);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+}
+
+.settings-seg--full {
+  width: 100%;
+}
+
+.settings-seg--full .settings-seg-btn {
+  flex: 1;
+}
+
+.settings-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 13px;
+  padding: 7px 14px;
+  border-radius: var(--radius-pill);
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.settings-seg-btn:hover {
+  color: var(--ink);
+}
+
+.settings-seg-btn.active {
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+
+/* Превью «Аа Бб» у сегмента шрифта — каждым стеком. */
+.settings-seg-preview {
+  font-size: 13px;
+  letter-spacing: 0.02em;
+}
+
+/* Слайдер в палитре проекта: тонкий трек + amber-кружок. */
+.settings-range {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 22px;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.settings-range::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--line-strong);
+}
+
+.settings-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  margin-top: -6px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 2px solid var(--panel);
+  box-shadow: 0 1px 4px var(--shadow-soft);
+}
+
+.settings-range::-moz-range-track {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--line-strong);
+}
+
+.settings-range::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 2px solid var(--panel);
+}
+
+.settings-range:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
+/* Тумблер (MCP): скрытый checkbox + track/кружок на ::after. */
+.settings-switch {
+  position: relative;
+  width: 44px;
+  height: 24px;
+  flex-shrink: 0;
+}
+
+.settings-switch input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.settings-switch-track {
+  position: absolute;
+  inset: 0;
+  border-radius: var(--radius-pill);
+  background: var(--line-strong);
+  transition: background 160ms ease;
+  pointer-events: none;
+}
+
+.settings-switch-track::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--panel);
+  box-shadow: 0 1px 3px var(--shadow-soft);
+  transition: transform 160ms ease;
+}
+
+.settings-switch input:checked + .settings-switch-track {
+  background: var(--accent);
+}
+
+.settings-switch input:checked + .settings-switch-track::after {
+  transform: translateX(20px);
+}
+
+.settings-switch input:focus-visible + .settings-switch-track {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Секция «О проекте». */
+.settings-about-name {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+}
+
+.settings-about-tagline {
+  margin: 2px 0 0;
+  font-size: 13px;
+  font-style: italic;
+  color: var(--accent);
+}
+
+/* Мобильный режим: панель настроек — full-screen sheet (образец
+   PersonDrawer @media max-width:767px; кнопка-крестик и Esc — закрытие). */
+@media (max-width: 767px) {
+  .settings-drawer {
+    width: 100vw;
+    border-left: none;
+  }
+}

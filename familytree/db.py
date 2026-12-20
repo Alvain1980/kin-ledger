@@ -1,0 +1,925 @@
+"""SQLite (stdlib sqlite3) — схема и CRUD.
+
+БД хранит ТОЛЬКО метаданные (люди, связи, индекс медиа, meta).
+Никаких BLOB. WAL-режим, все запросы параметризованные.
+"""
+
+from __future__ import annotations
+
+import shutil
+import sqlite3
+import uuid
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from typing import Any, Iterator, Optional
+
+from .config import DATA_DIR, DB_PATH, MEDIA_DIR
+from .name_parser import join_person_name, parse_person_name
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS trees(
+    id TEXT PRIMARY KEY,
+    name TEXT DEFAULT '',
+    created_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS people(
+    id TEXT PRIMARY KEY,
+    name TEXT DEFAULT '',
+    role TEXT DEFAULT '',
+    years TEXT DEFAULT '',
+    bio TEXT DEFAULT '',
+    gender TEXT,
+    photo TEXT,
+    photo_alt TEXT DEFAULT '',
+    last_name TEXT DEFAULT '',
+    first_name TEXT DEFAULT '',
+    middle_name TEXT DEFAULT '',
+    name_note TEXT DEFAULT '',
+    tree_id TEXT,
+    created_at TEXT,
+    updated_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS parent_child(
+    id INTEGER PRIMARY KEY,
+    parent_id TEXT NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+    child_id TEXT NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+    UNIQUE(parent_id, child_id)
+);
+
+CREATE TABLE IF NOT EXISTS families(
+    id TEXT PRIMARY KEY,
+    person_a TEXT NOT NULL,
+    person_b TEXT NOT NULL,
+    marriage_date TEXT DEFAULT '',
+    end_date TEXT DEFAULT '',
+    end_reason TEXT DEFAULT '' CHECK(end_reason IN ('','divorce','death','other')),
+    note TEXT DEFAULT '',
+    tree_id TEXT,
+    created_at TEXT,
+    updated_at TEXT,
+    UNIQUE(person_a, person_b)
+);
+
+CREATE TABLE IF NOT EXISTS bio_blocks(
+    id TEXT PRIMARY KEY,
+    person_id TEXT NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+    category TEXT DEFAULT 'life',
+    ord INTEGER DEFAULT 0,
+    text TEXT DEFAULT '',
+    created_at TEXT,
+    updated_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS media(
+    id TEXT PRIMARY KEY,
+    person_id TEXT REFERENCES people(id) ON DELETE CASCADE,
+    kind TEXT CHECK(kind IN ('photo','video','text','doc','link')),
+    title TEXT DEFAULT '',
+    description TEXT DEFAULT '',
+    source_path TEXT,
+    url TEXT,
+    rotation INTEGER DEFAULT 0,
+    created_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS meta(
+    key TEXT PRIMARY KEY,
+    value TEXT
+);
+"""
+
+PEOPLE_FIELDS = (
+    "name", "role", "years", "bio", "gender", "photo", "photo_alt",
+    "last_name", "first_name", "middle_name", "name_note",
+)
+# ФИО-колонки (дельта 20.12.2026): name — вычисляемая display-строка
+# «Фамилия Имя Отчество (note)», пересобираемая при каждой записи
+# (см. _resolve_person_write).
+NAME_PART_FIELDS = ("last_name", "first_name", "middle_name", "name_note")
+
+
+def _resolve_person_write(
+    fields: dict[str, Any], existing: Optional[dict[str, Any]] = None
+) -> dict[str, Any]:
+    """ФИО-поля → итоговые значения колонок name/last/first/middle/note.
+
+    Два режима входа (решение 20.12.2026, вариант A):
+    - Явные поля (любые из last_name/first_name/middle_name/name_note переданы
+      не-None): merge с существующими значениями, name пересчитывается формулой
+      join_person_name — поля являются источником истины.
+    - Legacy (передан только name): name пишется как есть (порядок слов НЕ
+      нормализуется — не ломаются seed, smoke-тесты, MCP add_person(name=...)),
+      поля заполняются парсером по name; если парсер вернул пустой результат
+      (тех-строка/пусто) — поля НЕ трогаются.
+    Нормализация порядка слов — только при явной записи полей.
+    Возвращает dict колонок (name + 4 поля); в legacy-режиме без name —
+    пустой dict.
+    """
+    fields = dict(fields)
+    if existing is None:
+        existing = {"name": "", "last_name": "", "first_name": "",
+                    "middle_name": "", "name_note": ""}
+    # Смешанный payload (name вместе с любым ФИО-полем) отклоняется на слоях
+    # REST/MCP (422/error); здесь — защита в глубину: молчаливая потеря
+    # переданного name недопустима.
+    if (fields.get("name") or "").strip() and any(
+            fields.get(f) is not None for f in NAME_PART_FIELDS):
+        raise ValueError(
+            "name and ФИО fields are mutually exclusive in one request "
+            "(REST/MCP validate before the call)")
+    if any(fields.get(f) is not None for f in NAME_PART_FIELDS):
+        vals = {
+            f: (fields[f] if fields.get(f) is not None else existing.get(f, ""))
+            for f in NAME_PART_FIELDS
+        }
+        return {"name": join_person_name(**vals), **vals}
+    name = fields.get("name")
+    if name is None:
+        return {}
+    parsed = parse_person_name(name)
+    out: dict[str, Any] = {"name": name}
+    if any(parsed[f] for f in NAME_PART_FIELDS):
+        out.update({f: parsed[f] for f in NAME_PART_FIELDS})
+    return out
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _connect() -> sqlite3.Connection:
+    conn = sqlite3.connect(str(DB_PATH), timeout=10)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA journal_mode = WAL")
+    return conn
+
+
+@contextmanager
+def get_db() -> Iterator[sqlite3.Connection]:
+    """Коннекст-менеджер: один коммит в конце, откат при ошибке."""
+    conn = _connect()
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def init_db() -> None:
+    """Создаёт каталоги и схему (идемпотентно), мигрирует старые БД."""
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+    with get_db() as conn:
+        conn.executescript(SCHEMA)
+        _migrate_trees(conn)
+        _migrate_bio_blocks(conn)
+        _migrate_families(conn)
+        _migrate_media_rotation(conn)
+        _migrate_people_names(conn)
+        # индекс создаём после миграции: у старой БД колонки tree_id ещё нет
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_people_tree ON people(tree_id)")
+
+
+def _migrate_trees(conn: sqlite3.Connection) -> None:
+    """Миграция на многодеревья: people.tree_id + назначение сирот.
+
+    Для старой БД (таблица people без колонки tree_id) добавляет колонку и
+    сажает всех людей без дерева в дефолтное (первое) дерево — реальная семья
+    остаётся целой. Для новой БД колонка уже есть, людей ещё нет — no-op.
+    """
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(people)")}
+    if "tree_id" not in cols:
+        conn.execute("ALTER TABLE people ADD COLUMN tree_id TEXT")
+    orphans = conn.execute(
+        "SELECT COUNT(*) FROM people WHERE tree_id IS NULL"
+    ).fetchone()[0]
+    if not orphans:
+        return
+    first = conn.execute("SELECT id FROM trees ORDER BY rowid LIMIT 1").fetchone()
+    if first is not None:
+        tree_id = first["id"]
+    else:
+        tree_id = uuid.uuid4().hex
+        family = get_meta(conn, "family_name", "") or "Семья"
+        conn.execute(
+            "INSERT INTO trees(id, name, created_at) VALUES(?, ?, ?)",
+            (tree_id, family, now_iso()),
+        )
+    conn.execute("UPDATE people SET tree_id = ?", (tree_id,))
+    # Коммит: освободить write-лок, иначе PRAGMA wal_checkpoint в
+    # _migrate_families/_migrate_bio_blocks упадёт с «database table is locked»
+    # (открытая транзакция UPDATE сирот держит лок при wal_checkpoint TRUNCATE).
+    conn.commit()
+
+
+def _migrate_bio_blocks(conn: sqlite3.Connection) -> None:
+    """Миграция people.bio → bio_blocks (дельта контракта 15.12.2026).
+
+    Идемпотентна: блок создаётся только людям с непустым bio и нулём блоков.
+    До первого мигрирующего запуска (когда данных реально что-то переносится)
+    копия БД сохраняется в data/backups/ — страховка от потери данных.
+    """
+    rows = conn.execute(
+        "SELECT p.id, p.bio FROM people p "
+        "WHERE p.bio != '' AND NOT EXISTS ("
+        "  SELECT 1 FROM bio_blocks b WHERE b.person_id = p.id)"
+    ).fetchall()
+    if not rows:
+        return
+    # WAL-чекпоинт: копия файла на диске должна содержать все данные
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    backup_dir = DATA_DIR / "backups"
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    shutil.copy2(DB_PATH, backup_dir / f"familytree.db.pre-bioblocks-{ts}")
+    ts_now = now_iso()
+    for row in rows:
+        conn.execute(
+            "INSERT INTO bio_blocks(id, person_id, category, ord, text, created_at, updated_at) "
+            "VALUES(?, ?, 'legacy', 0, ?, ?, ?)",
+            (uuid.uuid4().hex, row["id"], row["bio"], ts_now, ts_now),
+        )
+        conn.execute("UPDATE people SET bio = '' WHERE id = ?", (row["id"],))
+
+
+def _migrate_families(conn: sqlite3.Connection) -> None:
+    """Миграция spouse → families (дельта контракта 18.12.2026: семья = объект
+    с периодами брака, а не ребро).
+
+    Идемпотентна: работает только если таблица spouse ещё существует (старая
+    БД). До переноса копия БД сохраняется в data/backups/ (как в
+    _migrate_bio_blocks). В той же транзакции: пары переносятся в families
+    (tree_id берётся у человека person_a), затем spouse удаляется. Пары
+    нормализуются (person_a < person_b) — как делал старый add_spouse.
+    """
+    has_spouse = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'spouse'"
+    ).fetchone()
+    if has_spouse is None:
+        # Новая схема уже на месте: доверяем колонку note (старые БД между
+        # релизами families и добавления note мигрируют через ALTER).
+        _ensure_family_note(conn)
+        return
+    # WAL-чекпоинт: копия файла на диске должна содержать все данные
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    backup_dir = DATA_DIR / "backups"
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    shutil.copy2(DB_PATH, backup_dir / f"familytree.db.pre-families-{ts}")
+    ts_now = now_iso()
+    rows = conn.execute("SELECT person_a, person_b FROM spouse ORDER BY rowid").fetchall()
+    for row in rows:
+        person_a, person_b = sorted((row["person_a"], row["person_b"]))
+        tree_row = conn.execute(
+            "SELECT tree_id FROM people WHERE id = ?", (person_a,)
+        ).fetchone()
+        tree_id = tree_row["tree_id"] if tree_row else None
+        conn.execute(
+            "INSERT OR IGNORE INTO families"
+            "(id, person_a, person_b, marriage_date, end_date, end_reason, note,"
+            " tree_id, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (uuid.uuid4().hex, person_a, person_b, "", "", "", "",
+             tree_id, ts_now, ts_now),
+        )
+    conn.execute("DROP TABLE spouse")
+
+
+def _ensure_family_note(conn: sqlite3.Connection) -> None:
+    """Колонка note для БД, созданных до её появления (ALTER, идемпотентно)."""
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(families)")}
+    if "note" not in cols:
+        conn.execute("ALTER TABLE families ADD COLUMN note TEXT DEFAULT ''")
+
+
+def _migrate_media_rotation(conn: sqlite3.Connection) -> None:
+    """Колонка rotation для таблицы media (ручной поворот фото, дельта 20.12.2026).
+
+    Для старой БД (таблица media без колонки rotation) добавляет колонку с
+    дефолтом 0 — у существующих медиа поворот не задан. Идемпотентна: если
+    колонка уже есть, no-op.
+    """
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(media)")}
+    if "rotation" not in cols:
+        conn.execute("ALTER TABLE media ADD COLUMN rotation INTEGER DEFAULT 0")
+
+
+def _migrate_people_names(conn: sqlite3.Connection) -> None:
+    """Колонки last_name/first_name/middle_name/name_note для people
+    (разбивка ФИО, дельта 20.12.2026, вариант A).
+
+    Идемпотентна: каждая колонка добавляется под проверкой PRAGMA table_info;
+    существующие строки получают '' из DEFAULT (отдельный backfill-UPDATE для
+    колонок не нужен). Затем parse-backfill: для строк с name != '' и пустыми
+    тремя полями прогоняется парсер, записываются поля + note; ambiguous-случаи
+    и тех-строки логируются (не падают). name при миграции НЕ изменяется:
+    display-строки остаются как есть (нормализация порядка — только при явной
+    записи полей), поэтому живые записи вроде «Анатольевич
+    Пётр» сохраняют исходный name, но получают корректные поля.
+    """
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(people)")}
+    for col in NAME_PART_FIELDS:
+        if col not in cols:
+            conn.execute(f"ALTER TABLE people ADD COLUMN {col} TEXT DEFAULT ''")
+    # Parse-backfill: только строки, где поля ещё не заполнены.
+    rows = conn.execute(
+        "SELECT id, name FROM people WHERE name != '' "
+        "AND last_name = '' AND first_name = '' AND middle_name = ''"
+    ).fetchall()
+    for row in rows:
+        parsed = parse_person_name(row["name"])
+        if not any(parsed[f] for f in NAME_PART_FIELDS):
+            continue  # тех-строка/пусто — поля не трогаем (legacy-поведение)
+        conn.execute(
+            "UPDATE people SET last_name = ?, first_name = ?, middle_name = ?,"
+            " name_note = ? WHERE id = ?",
+            (parsed["last_name"], parsed["first_name"], parsed["middle_name"],
+             parsed["name_note"], row["id"]),
+        )
+        if parsed["ambiguous"]:
+            print(
+                f"[familytree] миграция ФИО: неоднозначный разбор "
+                f"{row['name']!r} -> last={parsed['last_name']!r} "
+                f"first={parsed['first_name']!r} middle={parsed['middle_name']!r} "
+                f"(рекомендуется ручная проверка)"
+            )
+
+
+# ---------------------------------------------------------------- trees
+
+def list_trees(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """Все деревья в порядке создания (rowid)."""
+    rows = conn.execute(
+        "SELECT id, name, created_at FROM trees ORDER BY rowid"
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_first_tree(conn: sqlite3.Connection) -> Optional[dict[str, Any]]:
+    """Первое (дефолтное) дерево или None."""
+    row = conn.execute(
+        "SELECT id, name, created_at FROM trees ORDER BY rowid LIMIT 1"
+    ).fetchone()
+    return dict(row) if row else None
+
+
+def get_tree_row(conn: sqlite3.Connection, tree_id: str) -> Optional[dict[str, Any]]:
+    row = conn.execute(
+        "SELECT id, name, created_at FROM trees WHERE id = ?", (tree_id,)
+    ).fetchone()
+    return dict(row) if row else None
+
+
+def create_tree(conn: sqlite3.Connection, name: str, id: Optional[str] = None) -> dict[str, Any]:
+    tid = id or uuid.uuid4().hex
+    conn.execute(
+        "INSERT INTO trees(id, name, created_at) VALUES(?,?,?)",
+        (tid, name, now_iso()),
+    )
+    return get_tree_row(conn, tid)  # type: ignore[return-value]
+
+
+def rename_tree(conn: sqlite3.Connection, tree_id: str, name: str) -> Optional[dict[str, Any]]:
+    cur = conn.execute("UPDATE trees SET name = ? WHERE id = ?", (name, tree_id))
+    if cur.rowcount == 0:
+        return None
+    return get_tree_row(conn, tree_id)
+
+
+def delete_tree(conn: sqlite3.Connection, tree_id: str) -> bool:
+    """Удаляет дерево и всех его людей. families без FK-каскада чистится явно."""
+    if get_tree_row(conn, tree_id) is None:
+        return False
+    person_ids = [
+        r["id"] for r in conn.execute(
+            "SELECT id FROM people WHERE tree_id = ?", (tree_id,)
+        ).fetchall()
+    ]
+    for pid in person_ids:
+        # parent_child + media уходят по CASCADE, families — явно в delete_person_row
+        delete_person_row(conn, pid)
+    conn.execute("DELETE FROM trees WHERE id = ?", (tree_id,))
+    return True
+
+
+# ---------------------------------------------------------------- people
+
+def list_people_in_tree(conn: sqlite3.Connection, tree_id: str) -> list[dict[str, Any]]:
+    """Люди одного дерева (для скоупинга GET /api/tree)."""
+    rows = conn.execute(
+        "SELECT * FROM people WHERE tree_id = ? ORDER BY name COLLATE NOCASE",
+        (tree_id,),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def create_person_row(
+    conn: sqlite3.Connection,
+    *,
+    name: Optional[str] = None,
+    role: str = "",
+    years: str = "",
+    bio: str = "",
+    gender: Optional[str] = None,
+    photo: Optional[str] = None,
+    photo_alt: str = "",
+    last_name: Optional[str] = None,
+    first_name: Optional[str] = None,
+    middle_name: Optional[str] = None,
+    name_note: Optional[str] = None,
+    id: Optional[str] = None,
+    tree_id: Optional[str] = None,
+) -> dict[str, Any]:
+    pid = id or uuid.uuid4().hex
+    ts = now_iso()
+    if tree_id is None:
+        first = get_first_tree(conn)
+        tree_id = first["id"] if first else None
+    # ФИО (дельта 20.12.2026): режим входа определяется в _resolve_person_write
+    # (явные поля → merge + пересчёт name; legacy name → как есть + парсер).
+    parts = _resolve_person_write({
+        "name": name,
+        "last_name": last_name,
+        "first_name": first_name,
+        "middle_name": middle_name,
+        "name_note": name_note,
+    })
+    conn.execute(
+        "INSERT INTO people(id, name, role, years, bio, gender, photo, photo_alt,"
+        " last_name, first_name, middle_name, name_note,"
+        " created_at, updated_at, tree_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (pid, parts.get("name", ""), role, years, bio, gender, photo, photo_alt,
+         parts.get("last_name", ""), parts.get("first_name", ""),
+         parts.get("middle_name", ""), parts.get("name_note", ""),
+         ts, ts, tree_id),
+    )
+    return get_person_row(conn, pid)  # type: ignore[return-value]
+
+
+def get_person_row(conn: sqlite3.Connection, pid: str) -> Optional[dict[str, Any]]:
+    row = conn.execute("SELECT * FROM people WHERE id = ?", (pid,)).fetchone()
+    return dict(row) if row else None
+
+
+def list_people_rows(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    rows = conn.execute("SELECT * FROM people ORDER BY name COLLATE NOCASE").fetchall()
+    return [dict(r) for r in rows]
+
+
+def search_people_rows(conn: sqlite3.Connection, query: str) -> list[dict[str, Any]]:
+    """Поиск по подстроке в name/role/years/bio и ФИО-полях, регистронезависимо.
+
+    Matching на Python'е: SQLite lower()/LIKE складывают регистр только
+    для ASCII, поэтому кириллица через LIKE не ищется. Таблица маленькая
+    (семейный размер) — полный проход по строкам дёшев.
+    С дельты 20.12.2026 ищется и в ФИО-полях (last_name/first_name/middle_name/
+    name_note): поля обычно подстроки name, но проверяются независимо — колонки
+    источник истины (name_note — паритет с фронтовым personFilter, матчит и по нему).
+    """
+    q = query.strip().lower()
+    if not q:
+        return list_people_rows(conn)
+    # bio переехал в блоки — поиск заглядывает и в текст блоков
+    blocks_text: dict[str, str] = {}
+    for b in conn.execute("SELECT person_id, text FROM bio_blocks"):
+        blocks_text[b["person_id"]] = (
+            blocks_text.get(b["person_id"], "") + "\n" + (b["text"] or "")
+        )
+    out = []
+    for row in conn.execute("SELECT * FROM people"):
+        cols = row.keys()
+        name_parts = " ".join(
+            (row[k] or "") for k in ("last_name", "first_name", "middle_name",
+                                     "name_note")
+            if k in cols
+        ).lower()
+        if q in (row["name"] or "").lower() or q in (row["role"] or "").lower() \
+                or q in (row["years"] or "").lower() or q in (row["bio"] or "").lower() \
+                or q in name_parts \
+                or q in blocks_text.get(row["id"], "").lower():
+            out.append(dict(row))
+    return sorted(out, key=lambda p: (p["name"] or "").lower())
+
+
+def find_person_by_name(conn: sqlite3.Connection, name: str) -> Optional[dict[str, Any]]:
+    """Точное совпадение имени без учёта регистра (включая кириллицу)."""
+    q = name.strip().lower()
+    if not q:
+        return None
+    for row in conn.execute("SELECT * FROM people"):
+        if (row["name"] or "").lower() == q:
+            return dict(row)
+    return None
+
+
+def update_person_row(
+    conn: sqlite3.Connection, pid: str, fields: dict[str, Any]
+) -> Optional[dict[str, Any]]:
+    """Частичное обновление допустимых полей people (PEOPLE_FIELDS).
+
+    ФИО (дельта 20.12.2026): если передано хотя бы одно из
+    last_name/first_name/middle_name/name_note — merge с существующими
+    значениями и пересчёт name (join_person_name); если передан только name —
+    legacy-режим: name пишется как есть, поля заполняются парсером по name
+    (см. _resolve_person_write).
+    """
+    clean = {k: v for k, v in fields.items() if k in PEOPLE_FIELDS}
+    if not clean:
+        return get_person_row(conn, pid)
+    name_keys = {"name", *NAME_PART_FIELDS}
+    if any(clean.get(k) is not None for k in name_keys):
+        existing = get_person_row(conn, pid)
+        if existing is None:
+            return None
+        clean.update(_resolve_person_write(
+            {k: clean[k] for k in name_keys if k in clean}, existing=existing
+        ))
+    clean["updated_at"] = now_iso()
+    sets = ", ".join(f"{k} = ?" for k in clean)
+    cur = conn.execute(
+        f"UPDATE people SET {sets} WHERE id = ?", (*clean.values(), pid)
+    )
+    if cur.rowcount == 0:
+        return None
+    return get_person_row(conn, pid)
+
+
+def delete_person_row(conn: sqlite3.Connection, pid: str) -> bool:
+    # families без FK-каскада: чистим линки удалённого человека явно
+    conn.execute(
+        "DELETE FROM families WHERE person_a = ? OR person_b = ?", (pid, pid)
+    )
+    cur = conn.execute("DELETE FROM people WHERE id = ?", (pid,))
+    return cur.rowcount > 0
+
+
+# ------------------------------------------------------------- relations
+
+def add_parent_child(conn: sqlite3.Connection, parent_id: str, child_id: str) -> None:
+    conn.execute(
+        "INSERT OR IGNORE INTO parent_child(parent_id, child_id) VALUES(?,?)",
+        (parent_id, child_id),
+    )
+
+
+def remove_parent_child(conn: sqlite3.Connection, parent_id: str, child_id: str) -> bool:
+    cur = conn.execute(
+        "DELETE FROM parent_child WHERE parent_id = ? AND child_id = ?",
+        (parent_id, child_id),
+    )
+    return cur.rowcount > 0
+
+
+def add_family(
+    conn: sqlite3.Connection,
+    a: str,
+    b: str,
+    *,
+    marriage_date: str = "",
+    end_date: str = "",
+    end_reason: str = "",
+    note: str = "",
+) -> dict[str, Any]:
+    """Создать семью (линк пары). Нормализация: person_a < person_b (лекс.).
+
+    Идемпотентна по паре (UNIQUE): если семья уже есть — возвращается она.
+    """
+    person_a, person_b = sorted((a, b))
+    row = conn.execute(
+        "SELECT * FROM families WHERE person_a = ? AND person_b = ?",
+        (person_a, person_b),
+    ).fetchone()
+    if row is not None:
+        return dict(row)
+    tree_row = conn.execute(
+        "SELECT tree_id FROM people WHERE id = ?", (person_a,)
+    ).fetchone()
+    tree_id = tree_row["tree_id"] if tree_row else None
+    ts = now_iso()
+    fid = uuid.uuid4().hex
+    conn.execute(
+        "INSERT INTO families(id, person_a, person_b, marriage_date, end_date,"
+        " end_reason, note, tree_id, created_at, updated_at)"
+        " VALUES(?,?,?,?,?,?,?,?,?,?)",
+        (fid, person_a, person_b, marriage_date, end_date, end_reason, note,
+         tree_id, ts, ts),
+    )
+    return get_family(conn, fid)  # type: ignore[return-value]
+
+
+def remove_family(conn: sqlite3.Connection, family_id: str) -> bool:
+    cur = conn.execute("DELETE FROM families WHERE id = ?", (family_id,))
+    return cur.rowcount > 0
+
+
+def remove_family_by_pair(conn: sqlite3.Connection, a: str, b: str) -> bool:
+    person_a, person_b = sorted((a, b))
+    cur = conn.execute(
+        "DELETE FROM families WHERE person_a = ? AND person_b = ?",
+        (person_a, person_b),
+    )
+    return cur.rowcount > 0
+
+
+def get_family(conn: sqlite3.Connection, family_id: str) -> Optional[dict[str, Any]]:
+    row = conn.execute("SELECT * FROM families WHERE id = ?", (family_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def update_family(
+    conn: sqlite3.Connection,
+    family_id: str,
+    *,
+    marriage_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    end_reason: Optional[str] = None,
+    note: Optional[str] = None,
+) -> Optional[dict[str, Any]]:
+    """Частично обновить семью; None-поля не трогаем (паритет PATCH)."""
+    sets: list[str] = []
+    params: list[Any] = []
+    if marriage_date is not None:
+        sets.append("marriage_date = ?")
+        params.append(marriage_date)
+    if end_date is not None:
+        sets.append("end_date = ?")
+        params.append(end_date)
+    if end_reason is not None:
+        sets.append("end_reason = ?")
+        params.append(end_reason)
+    if note is not None:
+        sets.append("note = ?")
+        params.append(note)
+    if not sets:
+        return get_family(conn, family_id)
+    sets.append("updated_at = ?")
+    params.append(now_iso())
+    params.append(family_id)
+    cur = conn.execute(f"UPDATE families SET {', '.join(sets)} WHERE id = ?", params)
+    if cur.rowcount == 0:
+        return None
+    return get_family(conn, family_id)
+
+
+def parents_of(conn: sqlite3.Connection, pid: str) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT p.* FROM people p JOIN parent_child pc ON p.id = pc.parent_id "
+        "WHERE pc.child_id = ? ORDER BY p.name COLLATE NOCASE",
+        (pid,),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def children_of(conn: sqlite3.Connection, pid: str) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT p.* FROM people p JOIN parent_child pc ON p.id = pc.child_id "
+        "WHERE pc.parent_id = ? ORDER BY p.name COLLATE NOCASE",
+        (pid,),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def families_of(conn: sqlite3.Connection, pid: str) -> list[dict[str, Any]]:
+    """Семьи, где персона — один из партнёров (в любом порядке пары)."""
+    rows = conn.execute(
+        "SELECT * FROM families WHERE person_a = ? OR person_b = ? ORDER BY rowid",
+        (pid, pid),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def list_parent_child(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT parent_id, child_id FROM parent_child ORDER BY id"
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def list_families(
+    conn: sqlite3.Connection, tree_id: Optional[str] = None
+) -> list[dict[str, Any]]:
+    """Все семьи (или одного дерева — скоупинг GET /api/tree)."""
+    if tree_id is None:
+        rows = conn.execute("SELECT * FROM families ORDER BY rowid").fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT * FROM families WHERE tree_id = ? ORDER BY rowid", (tree_id,)
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def compute_generations(conn: sqlite3.Connection) -> dict[str, int]:
+    """gen(p) = 0, если родителей нет; иначе 1 + max(gen(родителей)).
+
+    Мемоизация + guard-множество на текущем пути: при цикле рекурсия
+    гарантированно останавливается (ветка считается 0).
+    """
+    parents: dict[str, list[str]] = {}
+    for r in conn.execute("SELECT parent_id, child_id FROM parent_child"):
+        parents.setdefault(r["child_id"], []).append(r["parent_id"])
+    ids = [r["id"] for r in conn.execute("SELECT id FROM people")]
+
+    memo: dict[str, int] = {}
+    in_progress: set[str] = set()
+
+    def gen(pid: str) -> int:
+        if pid in memo:
+            return memo[pid]
+        if pid in in_progress:  # цикл — обрываем ветку
+            return 0
+        in_progress.add(pid)
+        ps = parents.get(pid, [])
+        g = 0 if not ps else 1 + max(gen(p) for p in ps)
+        in_progress.discard(pid)
+        memo[pid] = g
+        return g
+
+    for pid in ids:
+        gen(pid)
+    return memo
+
+
+# ----------------------------------------------------------- bio blocks
+
+def list_bio_blocks(conn: sqlite3.Connection, person_id: str) -> list[dict[str, Any]]:
+    """Блоки биографии человека, отсортированные по ord, затем created_at."""
+    rows = conn.execute(
+        "SELECT * FROM bio_blocks WHERE person_id = ? ORDER BY ord, created_at, id",
+        (person_id,),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_bio_block(conn: sqlite3.Connection, block_id: str) -> Optional[dict[str, Any]]:
+    row = conn.execute("SELECT * FROM bio_blocks WHERE id = ?", (block_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def create_bio_block(
+    conn: sqlite3.Connection,
+    person_id: str,
+    text: str,
+    category: str = "life",
+    ord: Optional[int] = None,
+) -> dict[str, Any]:
+    """Создать блок биографии. ord по умолчанию — следующий после максимума."""
+    if ord is None:
+        row = conn.execute(
+            "SELECT COALESCE(MAX(ord), -1) + 1 AS next_ord FROM bio_blocks WHERE person_id = ?",
+            (person_id,),
+        ).fetchone()
+        ord = int(row["next_ord"])
+    ts = now_iso()
+    block_id = uuid.uuid4().hex
+    conn.execute(
+        "INSERT INTO bio_blocks(id, person_id, category, ord, text, created_at, updated_at) "
+        "VALUES(?, ?, ?, ?, ?, ?, ?)",
+        (block_id, person_id, category, ord, text, ts, ts),
+    )
+    conn.commit()
+    return get_bio_block(conn, block_id)  # type: ignore[return-value]
+
+
+def update_bio_block(
+    conn: sqlite3.Connection,
+    block_id: str,
+    text: Optional[str] = None,
+    category: Optional[str] = None,
+    ord: Optional[int] = None,
+) -> Optional[dict[str, Any]]:
+    """Частично обновить блок; None-поля не трогаем."""
+    sets: list[str] = []
+    params: list[Any] = []
+    if text is not None:
+        sets.append("text = ?")
+        params.append(text)
+    if category is not None:
+        sets.append("category = ?")
+        params.append(category)
+    if ord is not None:
+        sets.append("ord = ?")
+        params.append(ord)
+    if not sets:
+        return get_bio_block(conn, block_id)
+    sets.append("updated_at = ?")
+    params.append(now_iso())
+    params.append(block_id)
+    conn.execute(f"UPDATE bio_blocks SET {', '.join(sets)} WHERE id = ?", params)
+    conn.commit()
+    return get_bio_block(conn, block_id)
+
+
+def delete_bio_block(conn: sqlite3.Connection, block_id: str) -> bool:
+    cur = conn.execute("DELETE FROM bio_blocks WHERE id = ?", (block_id,))
+    conn.commit()
+    return cur.rowcount > 0
+
+
+# ----------------------------------------------------------------- media
+
+def add_media_row(
+    conn: sqlite3.Connection,
+    person_id: Optional[str],
+    kind: str,
+    title: str = "",
+    description: str = "",
+    source_path: Optional[str] = None,
+    url: Optional[str] = None,
+    id: Optional[str] = None,
+) -> dict[str, Any]:
+    mid = id or uuid.uuid4().hex
+    conn.execute(
+        "INSERT INTO media(id, person_id, kind, title, description, source_path, url, created_at)"
+        " VALUES(?,?,?,?,?,?,?,?)",
+        (mid, person_id, kind, title, description, source_path, url, now_iso()),
+    )
+    return get_media_row(conn, mid)  # type: ignore[return-value]
+
+
+def get_media_row(conn: sqlite3.Connection, mid: str) -> Optional[dict[str, Any]]:
+    row = conn.execute("SELECT * FROM media WHERE id = ?", (mid,)).fetchone()
+    return dict(row) if row else None
+
+
+def list_media_for_person(conn: sqlite3.Connection, person_id: str) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT * FROM media WHERE person_id = ? ORDER BY created_at, id", (person_id,)
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def delete_media_row(conn: sqlite3.Connection, mid: str) -> Optional[dict[str, Any]]:
+    row = get_media_row(conn, mid)
+    if row is None:
+        return None
+    conn.execute("DELETE FROM media WHERE id = ?", (mid,))
+    return row
+
+
+def update_media_row(
+    conn: sqlite3.Connection,
+    mid: str,
+    kind: Optional[str] = None,
+    title: Optional[str] = None,
+    description: Optional[str] = None,
+    rotation: Optional[int] = None,
+) -> Optional[dict[str, Any]]:
+    """Частично обновить метаданные медиа; None-поля не трогаем.
+
+    Файл (source_path/url) не меняется — только подписи, kind и rotation
+    (ручной поворот фото в градусах; нормализацию делает API до вызова).
+    Неверный kind упадёт на CHECK-схемы (IntegrityError): API валидирует kind
+    до вызова.
+    """
+    sets: list[str] = []
+    params: list[Any] = []
+    if kind is not None:
+        sets.append("kind = ?")
+        params.append(kind)
+    if title is not None:
+        sets.append("title = ?")
+        params.append(title)
+    if description is not None:
+        sets.append("description = ?")
+        params.append(description)
+    if rotation is not None:
+        sets.append("rotation = ?")
+        params.append(rotation)
+    if not sets:
+        return get_media_row(conn, mid)
+    params.append(mid)
+    cur = conn.execute(f"UPDATE media SET {', '.join(sets)} WHERE id = ?", params)
+    if cur.rowcount == 0:
+        return None
+    return get_media_row(conn, mid)
+
+
+# ------------------------------------------------------------------ meta
+
+def get_meta(conn: sqlite3.Connection, key: str, default: Optional[str] = None) -> Optional[str]:
+    row = conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+    return row["value"] if row else default
+
+
+def set_meta(conn: sqlite3.Connection, key: str, value: str) -> None:
+    conn.execute(
+        "INSERT INTO meta(key, value) VALUES(?,?) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (key, value),
+    )
+
+
+def reset_all(conn: sqlite3.Connection) -> None:
+    """Полный сброс данных (для seed --reset)."""
+    conn.execute("DELETE FROM media")
+    conn.execute("DELETE FROM families")
+    conn.execute("DELETE FROM parent_child")
+    conn.execute("DELETE FROM bio_blocks")
+    conn.execute("DELETE FROM people")
+    conn.execute("DELETE FROM trees")
+    conn.execute("DELETE FROM meta")

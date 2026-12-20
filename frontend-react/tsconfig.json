@@ -1,0 +1,30 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "useDefineForClassFields": true,
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "moduleDetection": "force",
+    "isolatedModules": true,
+    "jsx": "react-jsx",
+
+    /* Явные .ts-расширения в относительных импортах (node ESM type-stripping
+       в tests/adapter_test.mjs; Vite/rolldown резолвит их так же). */
+    "allowImportingTsExtensions": true,
+
+    /* i18n: locale-ресурсы — JSON-файлы (src/i18n/locales/*.json); Vite
+       импортирует их нативно, TS типизирует через resolveJsonModule. */
+    "resolveJsonModule": true,
+
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true,
+    "noUncheckedSideEffectImports": true,
+
+    "skipLibCheck": true,
+    "noEmit": true
+  },
+  "include": ["src"]
+}

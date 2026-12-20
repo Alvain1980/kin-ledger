@@ -1,0 +1,10 @@
+# FamilyTree — бэкенд (Python 3.14). Pinned версии актуального окружения.
+fastapi==0.141.1
+uvicorn==0.46.0
+mcp==1.27.0
+python-multipart==0.0.26
+httpx==0.28.1
+# ключевые транзитивные (зафиксированы под данное окружение):
+pydantic==2.13.3
+starlette==1.6.0
+anyio==4.13.0

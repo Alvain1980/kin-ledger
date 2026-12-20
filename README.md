@@ -1,0 +1,142 @@
+# Kin Ledger — «Родовое»
+
+**a family tree under your control** — a local-first family tree app.
+
+Русский → [README.ru.md](README.ru.md)
+
+Kin Ledger keeps your family history on your own machine: a FastAPI + SQLite
+backend, a React interface that renders the tree as a mermaid graph, and an
+MCP endpoint so an AI agent can read and edit the tree through dialogue.
+No cloud, no telemetry — one process, one database, your data stays with you.
+
+![Kin Ledger — demo family graph in dark theme](docs/img/graph-demo.png)
+
+*The demo family in the dark theme. Top bar: «Ивановы — Кузнецовы · 13 people ·
+4 generations · 6 unions» (the seeded demo data uses Russian names).*
+
+## Features
+
+- **Graph** — mermaid rendering with a generations layout, pan/zoom, anchor on
+  the current person, family and relationship highlighting, and path search
+  between two people.
+- **Data** — feeds of people and families/unions; each person has a biography
+  of categorized blocks, relatives, and a media archive (photos, video,
+  document scans) with rotation and fullscreen viewing.
+- **Themes and settings** — dark (Night, the default) and light (Day) themes,
+  font choice, font size, node (circle) size and background texture — all in
+  the settings drawer: Appearance / Language / Integration / About.
+- **Two languages out of the box** — Russian by default, English included;
+  new languages are plain resource files (see [Adding a language](#adding-a-language)).
+- **AI integration** — an MCP server on `/mcp` (streamable HTTP) with 23 tools
+  for the whole tree; a settings toggle turns it off (then the server answers 403).
+- **No cloud** — your data: a single SQLite database (WAL), a single process,
+  zero telemetry.
+
+## Quick start
+
+Requirements: **Python 3.14** and **Node.js ≥ 22** with npm.
+
+```bash
+git clone https://github.com/Alvain1980/kin-ledger.git
+cd kin-ledger
+pip install -r requirements.txt
+
+cd frontend-react
+npm ci
+npm run build        # REQUIRED: the backend serves frontend-react/dist
+cd ..
+
+python run.py        # → http://127.0.0.1:8770
+```
+
+> **Warning:** the backend serves the UI from `frontend-react/dist` via
+> StaticFiles. If you skip `npm run build`, the root `/` answers with a JSON
+> stub (`{"app": "familytree-api", "status": "ok"}`) instead of the interface.
+> Build the frontend first — the order of the commands above matters.
+
+On the first run, migrations create an empty database and seed a synthetic
+demo family — the Ivanovs and the Kuznetsovs: 14 people, 6 unions, 4
+generations (the graph shows 13 of them — one isolated person has no edges).
+Every name, date and biography is fictional. There is nothing to seed
+manually; to re-seed later: `python -m familytree.seed --reset`.
+
+## What's inside
+
+- **Backend** — Python, FastAPI + SQLite (WAL): REST under `/api/*`, MCP under
+  `/mcp`, migrations and demo seed on an empty DB, UI settings stored under
+  the `ui.settings` meta key. Port 8770 (env `FAMILYTREE_PORT`).
+- **Frontend** — React 19 + Vite + TypeScript; the graph is mermaid 12 with a
+  generations layout; an i18n layer with resource locales; dark theme by default.
+- **MCP** — FastMCP tools are at parity with REST; a stdio supervisor proxy
+  (`familytree_mcp/mcp_supervisor.py`) serves MCP clients that speak stdio.
+
+```
+kin-ledger/
+  run.py                    # entry point: python run.py → http://127.0.0.1:8770
+  familytree/               # FastAPI backend
+    app.py                  # app assembly: REST + /mcp + static frontend
+    api.py                  # REST /api/* routes
+    mcp_server.py           # 23 FastMCP tools (streamable HTTP)
+    db.py / models.py       # schema and migrations (SQLite, WAL)
+    seed.py                 # synthetic demo family (auto-seed on empty DB)
+    ui_settings.py          # UI settings (meta key ui.settings)
+    config.py               # paths and port (default 8770)
+  familytree_mcp/
+    mcp_supervisor.py       # stdio supervisor proxy for MCP clients
+  frontend-react/
+    src/
+      App.tsx               # top bar, Graph ↔ Data switch, toasts
+      mermaidGraph.ts       # tree graph construction in mermaid
+      layout/               # generation rows (couples on one level)
+      components/           # MermaidGraph, PersonFeed, drawers, dialogs
+      screens/              # DataScreen + person filter
+      i18n/                 # ru/en locales + plurals (auto-discovery)
+      styles/app.css        # themes (light/dark/print)
+    tests/                  # headless unit tests + Playwright QA
+  docs/                     # API contract, project knowledge
+```
+
+Stack versions, build notes and testing: [frontend-react/README.md](frontend-react/README.md).
+
+## AI integration (MCP)
+
+The app exposes its data over MCP: endpoint `/mcp`, streamable HTTP transport
+(requires the `Accept: text/event-stream` header). **23 tools** cover the whole
+tree — people, unions, relationships, biography blocks, media and UI settings —
+at parity with the REST API.
+
+The toggle lives in **Settings → Integration**. When off, every request to
+`/mcp` receives **403**; the setting is read on each request, so flipping it
+takes effect immediately, without a restart.
+
+## Documentation
+
+- [docs/API_CONTRACT.md](docs/API_CONTRACT.md) — the REST API contract, the
+  single source of truth for `/api/*`.
+- [docs/PROJECT_KNOWLEDGE.md](docs/PROJECT_KNOWLEDGE.md) — architecture, data
+  model, layout engine, invariants and known pitfalls.
+- [docs/LAYOUT_REFERENCES.md](docs/LAYOUT_REFERENCES.md) — bibliography on
+  graph and tree layout: hierarchical drawing, crossing minimization, genealogy visualization.
+
+
+## Adding a language
+
+1. Copy `frontend-react/src/i18n/locales/en.json` to
+   `frontend-react/src/i18n/locales/<lang>.json` and translate the values —
+   keep the keys as they are, set `__name` to the language's endonym.
+2. Done: locales are auto-discovered (`import.meta.glob`), so the language
+   appears in the globe popover and the Language settings segment by itself.
+   No component code changes.
+3. Custom pluralization rules (if any): one branch in
+   `frontend-react/src/i18n/plurals.ts`.
+
+## Support the project
+
+The project is open source (MIT). If Kin Ledger helps you keep your family
+memory, support its development with a donation: <https://pay.cloudtips.ru/p/70e82f0b>
+
+Stars, issues and forks help the project find people.
+
+## License
+
+[MIT](LICENSE) © 2026 Alvain1980
