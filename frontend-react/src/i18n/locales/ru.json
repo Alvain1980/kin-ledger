@@ -24,6 +24,14 @@
   "app.viewData": "Данные",
   "app.viewMode": "Режим просмотра",
 
+  "auth.title": "Доступ к серверу",
+  "auth.hint": "Введите ключ доступа (bearer-токен) «Родового».",
+  "auth.placeholder": "Ключ доступа",
+  "auth.submit": "Войти",
+  "auth.invalid": "Неверный ключ доступа. Попробуйте ещё раз.",
+  "network.banner": "Сервер доступен по сети",
+  "network.bannerHint": "Все запросы к данным требуют ключ доступа.",
+
   "lang.select": "Язык",
   "lang.menuTitle": "Выбор языка",
 

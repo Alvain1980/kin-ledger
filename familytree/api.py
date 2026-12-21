@@ -166,6 +166,21 @@ def health() -> dict[str, Any]:
     return {"status": "ok", "people_count": n}
 
 
+@router.get("/api/meta")
+def meta(request: Request) -> dict[str, Any]:
+    """Публичные метаданные сервера (security-слой 21.12.2026).
+
+    ЕДИНСТВЕННЫЙ публичный /api-маршрут (auth-обёртка app.py пропускает его):
+    фронт по нему узнаёт network-режим (баннер «сервер доступен по сети»)
+    и нужен ли токен (TokenGate). Флаги — из app.state (создаются в create_app
+    по факту резолва токена).
+    """
+    return {
+        "network_mode": bool(request.app.state.network_mode),
+        "auth_required": bool(request.app.state.auth_required),
+    }
+
+
 @router.get("/api/tree", response_model=TreeResponse)
 def get_tree(tree_id: Optional[str] = None) -> dict[str, Any]:
     with db.get_db() as conn:

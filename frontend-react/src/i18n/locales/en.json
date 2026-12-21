@@ -24,6 +24,14 @@
   "app.viewData": "Data",
   "app.viewMode": "View mode",
 
+  "auth.title": "Server access",
+  "auth.hint": "Enter the «Родовое» access token (bearer).",
+  "auth.placeholder": "Access token",
+  "auth.submit": "Sign in",
+  "auth.invalid": "Invalid access token. Try again.",
+  "network.banner": "Server is available on the network",
+  "network.bannerHint": "All data requests require the access token.",
+
   "lang.select": "Language",
   "lang.menuTitle": "Choose language",
 

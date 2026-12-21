@@ -22,3 +22,6 @@ qa_reports/
 # ОС
 .DS_Store
 Thumbs.db
+
+# кадры QA-прогонов (ft_ui_frames и аналоги) — артефакты верификации, не эталоны
+ft_ui_frames/

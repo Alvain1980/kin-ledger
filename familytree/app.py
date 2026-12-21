@@ -2,6 +2,12 @@
 
 Lifespan: создание схемы, авто-сид пустой БД, запуск MCP session manager
 (обязателен: смонтированный streamable-апп сам не получает lifespan).
+
+Security-слой (21.12.2026): единый bearer-токен на всё (env FAMILYTREE_TOKEN
+приоритетный; network-режим + пустой env → токен из <DATA_DIR>/token).
+ASGI-обёртка wrap_auth ставится снаружи FastAPI и отбрасывает запросы без
+валидного Authorization ДО роутинга — на /mcp порядок: auth (401) → гейт
+mcp_enabled (403). Публичны GET /api/meta и статика фронта.
 """
 
 from __future__ import annotations
@@ -13,7 +19,7 @@ from fastapi import FastAPI
 from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from . import db, ui_settings
+from . import auth, config, db, ui_settings
 from .api import attach_root, register_error_handlers, router as api_router
 from .mcp_server import build_mcp
 from .seed import seed_if_empty
@@ -86,6 +92,15 @@ def create_app() -> FastAPI:
             yield
 
     app = FastAPI(title="FamilyTree API", version="0.1.0", lifespan=lifespan)
+
+    # Security-слой (21.12.2026): единый bearer-токен. env FAMILYTREE_TOKEN
+    # приоритетный; network-режим и пустой env → токен из <DATA_DIR>/token
+    # (генерация/переиспользование внутри resolve_token). localhost без env →
+    # None = auth выключен. Флаги в app.state читает wrap_auth и /api/meta.
+    app.state.network_mode = config.network_mode
+    app.state.auth_token = config.resolve_token(network=config.network_mode)
+    app.state.auth_required = app.state.auth_token is not None
+
     app.include_router(api_router)
     register_error_handlers(app)
     mcp_handler = _McpMount(mcp_asgi)
@@ -95,4 +110,49 @@ def create_app() -> FastAPI:
     return app
 
 
-app = create_app()
+def _make_protected_decider(app: FastAPI):
+    """Закрытость пути для auth-обёртки (security-слой 21.12.2026).
+
+    Закрыты ВСЕ /api/* (кроме публичного GET /api/meta), весь /mcp (http и
+    websocket) и раздача /media. Статика фронта (mount "/" в attach_root:
+    index.html, ассеты) — публична: сам UI не секрет, доступ к данным
+    закрывает auth.
+
+    auth_required читается из app.state в рантайме: True, когда задан
+    env-токен ЛИБО network-режим (токен генерируется при старте).
+    """
+
+    def decider(path: str, method: str) -> bool:
+        if not getattr(app.state, "auth_required", False):
+            return False
+        if path == "/api/meta" and method == "GET":
+            return False
+        if path.startswith("/api/"):
+            return True
+        if path == "/mcp" or path.startswith("/mcp/"):
+            return True
+        if path.startswith("/media/") or path == "/media":
+            return True
+        return False
+
+    return decider
+
+
+def wrap_auth(app: FastAPI) -> FastAPI:
+    """Обернуть приложение auth-проверкой единого bearer-токена.
+
+    Обёртка стоит ПОВЕРХ всего приложения: 401 вычисляется до роутинга
+    и раньше гейта mcp_enabled (403) внутри _McpMount — порядок на /mcp
+    сохранён (auth сначала). app.state.auth_token задаётся в create_app.
+    """
+    protected = _make_protected_decider(app)
+
+    def is_protected(path: str, method: str) -> bool:
+        return protected(path, method)
+
+    return auth.install_auth(app, is_protected)
+
+
+# ASGI-обёртка auth ставится СНАРУЖИ FastAPI: 401 отбрасывается до роутинга
+# (и до гейта mcp_enabled внутри _McpMount) — на /mcp порядок auth → mcp_gate.
+app = wrap_auth(create_app())

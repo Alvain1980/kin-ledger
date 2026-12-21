@@ -8,7 +8,9 @@
 
 Запуск: opencode (или любой MCP-клиент) спавнит `python mcp_supervisor.py`.
 Env: FAMILYTREE_HOST (деф. 127.0.0.1), FAMILYTREE_PORT (деф. 8770),
-     FAMILYTREE_PROJECT_DIR (деф. <корень репозитория FamilyTree>).
+     FAMILYTREE_PROJECT_DIR (деф. <корень репозитория FamilyTree>),
+     FAMILYTREE_TOKEN (bearer-токен; если задан — передаётся заголовком
+     Authorization в запросах к /api/health и /mcp, security-слой).
 
 Сигнатуры proxy-инструментов один-в-один совпадают с familytree/mcp_server.py
 (имена параметров важны: прокси передаёт dict аргументов в call_tool).
@@ -53,6 +55,19 @@ PROJECT_DIR = Path(
 )
 LOG_FILE = Path(os.environ.get("TEMP", "/tmp")) / "familytree_backend.log"
 
+# Security-слой (21.12.2026): при заданном FAMILYTREE_TOKEN бэкенд требует
+# Bearer-токен на /api/* и /mcp — прокси передаёт ТОТ ЖЕ токен заголовком.
+# Пустой → None: запросы без заголовка (auth выключен / localhost).
+TOKEN = os.environ.get("FAMILYTREE_TOKEN", "").strip()
+
+
+def _auth_headers() -> dict[str, str] | None:
+    """Заголовок Authorization для запросов к бэкенду; None — если токена нет."""
+    if not TOKEN:
+        return None
+    return {"Authorization": f"Bearer {TOKEN}"}
+
+
 # --------------------------------------------------------------------------
 # lifecycle helpers
 # --------------------------------------------------------------------------
@@ -67,7 +82,7 @@ def _port_busy() -> bool:
 def _health() -> dict | None:
     """GET /api/health; None если сервер не отвечает."""
     try:
-        r = httpx.get(f"{BASE_URL}/api/health", timeout=2.0)
+        r = httpx.get(f"{BASE_URL}/api/health", timeout=2.0, headers=_auth_headers())
         if r.status_code == 200:
             return r.json()
     except Exception:
@@ -152,7 +167,9 @@ _own_proc: subprocess.Popen | None = None
 
 async def _call_backend(tool_name: str, arguments: dict[str, Any]) -> str:
     """Один прокси-вызов: streamable-сессия → call_tool → закрыть."""
-    async with streamablehttp_client(BASE_URL + "/mcp") as (read, write, _):
+    async with streamablehttp_client(
+        BASE_URL + "/mcp", headers=_auth_headers()
+    ) as (read, write, _):
         async with ClientSession(read, write) as session:
             await session.initialize()
             result = await session.call_tool(tool_name, arguments)

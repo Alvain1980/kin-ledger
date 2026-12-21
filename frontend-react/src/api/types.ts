@@ -316,6 +316,12 @@ export interface HealthResponse {
   people_count: number
 }
 
+/** Ответ GET /api/meta — публичные метаданные сервера (security-слой, 21.12.2026). */
+export interface ServerMeta {
+  network_mode: boolean
+  auth_required: boolean
+}
+
 /** Все ошибки API — JSON {"error": "…"} (404/400/422). */
 export interface ApiErrorResponse {
   error: string

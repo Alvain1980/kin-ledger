@@ -2919,3 +2919,89 @@ button.feed-rel-chip:hover {
     border-left: none;
   }
 }
+
+/* ---------- security-слой: TokenGate и network-баннер (21.12.2026) ---------- */
+
+.token-gate {
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.token-gate-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: min(420px, 100%);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  padding: 28px;
+}
+
+.token-gate-title {
+  margin: 0;
+  font-size: 20px;
+  color: var(--ink);
+}
+
+.token-gate-hint {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.token-gate-input {
+  background: var(--well);
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  color: var(--ink);
+  padding: 10px 12px;
+  font-size: 14px;
+}
+
+.token-gate-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.token-gate-error {
+  margin: 0;
+  font-size: 13px;
+  color: #e06c6c;
+}
+
+.token-gate-submit {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border: none;
+  border-radius: var(--radius-pill);
+  padding: 10px 16px;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.token-gate-submit:hover {
+  filter: brightness(1.08);
+}
+
+.network-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  background: var(--well);
+  border-bottom: 1px solid var(--line);
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.network-banner-icon {
+  color: var(--accent);
+}
+
+.network-banner-hint {
+  color: var(--muted);
+}

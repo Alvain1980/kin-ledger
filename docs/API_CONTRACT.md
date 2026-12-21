@@ -504,3 +504,49 @@ list[str] имён; ломающее изменение недопустимо, 
 с `join_person_name`); заголовок `PersonDrawer.tsx` — так же. Тесты расширены:
 drawer_test (T1h/T1i — ФИО-дифф и joinNameFields), search_test/graphSearch_test
 (T7 — матч по отдельным ФИО-полям, а не только по display-строке name).
+
+---
+
+## Авторизация (security-слой, 21.12.2026)
+
+Единый bearer-токен на всё: Web UI (REST `/api/*`), раздача медиа (`/media/*`) и MCP (`/mcp`).
+
+### Источник токена
+
+| Сценарий | Токен |
+|---|---|
+| задан env `FAMILYTREE_TOKEN` | env-токен (приоритетный) |
+| network-режим (HOST не `127.0.0.1`/`localhost`/`::1`), env пуст | автогенерация (`secrets.token_urlsafe(24)`), сохраняется в `<DATA_DIR>/token`; при перезапуске переиспользуется |
+| localhost, env пуст | нет — **auth выключен** (как раньше) |
+
+Хост задаётся env `FAMILYTREE_HOST` (дефолт `127.0.0.1`); network-режим включает auth только когда env-токен задан либо при автогене.
+
+### Форма запроса
+
+Для всех закрытых путей заголовок:
+
+```
+Authorization: Bearer <token>
+```
+
+При отсутствии/неверном токене — **401** и JSON-тело:
+
+```json
+{"detail": "auth required"}
+```
+
+### Публичные эндпоинты
+
+- **`GET /api/meta`** — без токена. Ответ: `{"network_mode": bool, "auth_required": bool}` (фронт использует для TokenGate и network-баннера).
+- Статика фронта (`/`, ассеты) — без токена (сам UI не секрет; доступ к данным закрывает auth).
+
+### Порядок гейтов /mcp
+
+1. **auth** — нет валидного токена → 401 (ASGI-обёртка `wrap_auth` в `familytree/app.py`, до роутинга).
+2. **mcp_enabled** — MCP выключен в настройках UI → 403 `{"detail": "MCP отключён в настройках интерфейса"}` (`_McpMount`).
+
+Порядок зафиксирован: 401 раньше 403.
+
+### Медиа: `?token=`
+
+`<img>`/`<iframe>`/`<video>`/`<a>` не несут заголовок Authorization — для same-origin URL `/media/…` токен передаётся query-параметром `?token=<token>` (принимается `familytree/auth.py`). Для внешних http(s)-URL и `data:` — не передаётся.

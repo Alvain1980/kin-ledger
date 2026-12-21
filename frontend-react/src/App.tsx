@@ -14,18 +14,25 @@
 // cd26535) применяются — applySettings выставляет data-theme и CSS-
 // переменные на :root; правка настроек — через SettingsDrawer (patchSettings:
 // optimistic PATCH + откат с toast); язык интерфейса — стор i18n (ft.lang).
+// Дельта 21.12.2026 (security-слой): токен в localStorage
+// ('familytree:token'), заголовок Authorization на всех запросах
+// (authFetch); 401 → полноэкранный TokenGate; публичный GET /api/meta
+// решает, нужен ли токен; meta.network_mode → баннер «Сервер доступен
+// по сети».
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { PersonWithMedia, TreeResponse, UiSettings } from './api/types'
+import type { PersonWithMedia, ServerMeta, TreeResponse, UiSettings } from './api/types'
 import MermaidGraph from './components/MermaidGraph'
 import PersonDrawer from './components/PersonDrawer'
 import { ToastStack, showToast, errMessage } from './components/Toasts'
+import TokenGate from './components/TokenGate'
 import TreeSwitcher from './components/TreeSwitcher'
 import SettingsDrawer, { FONT_STACKS } from './components/SettingsDrawer'
 import LangPopover from './components/LangPopover'
 import DataScreen from './screens/DataScreen'
 import { useLang } from './i18n'
 import { defaultStorage, loadView, saveView, type ViewMode } from './viewPrefs'
+import { authFetch, getToken, onUnauthorized, setToken } from './api/token'
 
 // Дефолты = бэкенд (UiSettings в familytree/models.py, контракт cd26535);
 // fallback, если /api/ui/settings недоступен (приложение не должно падать
@@ -44,7 +51,7 @@ const DEFAULT_SETTINGS: UiSettings = {
  * за сбоя настроек. */
 async function loadSettings(): Promise<UiSettings> {
   try {
-    const res = await fetch('/api/ui/settings')
+    const res = await authFetch('/api/ui/settings')
     if (!res.ok) return DEFAULT_SETTINGS
     return { ...DEFAULT_SETTINGS, ...(await res.json()) }
   } catch {
@@ -71,6 +78,7 @@ function applySettings(s: UiSettings) {
 type LoadState =
   | { status: 'loading' }
   | { status: 'error'; message: string }
+  | { status: 'unauthorized'; invalid: boolean }
   | { status: 'ready'; tree: TreeResponse; settings: UiSettings }
 
 export default function App() {
@@ -82,15 +90,44 @@ export default function App() {
   const currentTreeIdRef = useRef<string | null>(null)
   // Актуальные настройки для optimistic-патчей (зеркало state.settings).
   const settingsRef = useRef<UiSettings | null>(null)
+  // Режим сервера (публичный GET /api/meta, security-слой 21.12.2026):
+  // network_mode → баннер «Сервер доступен по сети»; auth_required →
+  // TokenGate, если в браузере нет токена.
+  const [meta, setMeta] = useState<ServerMeta | null>(null)
+  // Ключ перезагрузки: инкремент после ввода токена в TokenGate — эффект
+  // load() переподнимается уже с заголовком Authorization.
+  const [reloadKey, setReloadKey] = useState(0)
 
   useEffect(() => {
     let cancelled = false
     async function load() {
       try {
+        // Публичный эндпоинт (без auth): режим сервера и нужен ли токен.
+        let serverMeta: ServerMeta | null = null
+        try {
+          const metaRes = await fetch('/api/meta')
+          if (metaRes.ok) serverMeta = (await metaRes.json()) as ServerMeta
+        } catch {
+          // бэкенд не поднялся — meta остаётся null, ошибку покажет /api/tree
+        }
+        if (cancelled) return
+        setMeta(serverMeta)
+        // Сервер требует токен, а в браузере его нет → экран ввода ключа
+        // (не тратим запрос на /api/tree, который вернул бы 401).
+        if (serverMeta?.auth_required && !getToken()) {
+          setState({ status: 'unauthorized', invalid: false })
+          return
+        }
         const [settings, treeRes] = await Promise.all([
           loadSettings(),
-          fetch('/api/tree'),
+          authFetch('/api/tree'),
         ])
+        if (cancelled) return
+        if (treeRes.status === 401) {
+          // Ключ неверный (authFetch уже стёр токен): гейт с ошибкой.
+          setState({ status: 'unauthorized', invalid: true })
+          return
+        }
         if (!treeRes.ok) {
           throw new Error(`/api/tree → HTTP ${treeRes.status}`)
         }
@@ -112,6 +149,23 @@ export default function App() {
     return () => {
       cancelled = true
     }
+  }, [reloadKey])
+
+  // 401 с ЛЮБОГО authFetch в рантайме (мутации из глубины дерева) — токен
+  // уже стёрт, показываем TokenGate поверх UI.
+  useEffect(
+    () =>
+      onUnauthorized(() => {
+        setState({ status: 'unauthorized', invalid: true })
+      }),
+    [],
+  )
+
+  // Ввод ключа в TokenGate: сохраняем и перезапускаем загрузку с новым
+  // заголовком Authorization.
+  const handleTokenSubmit = useCallback((token: string) => {
+    setToken(token)
+    setReloadKey((k) => k + 1)
   }, [])
 
   // Настройки — эффект (не side effect внутри useMemo). applySettings идемпотентен:
@@ -162,7 +216,10 @@ export default function App() {
     const treeId = opts?.treeId ?? currentTreeIdRef.current
     const url = treeId ? `/api/tree?tree_id=${encodeURIComponent(treeId)}` : '/api/tree'
     try {
-      const res = await fetch(url)
+      const res = await authFetch(url)
+      // 401: authFetch стёр токен и поднял familytree:unauthorized (TokenGate);
+      // тост об ошибке не нужен — экран ключа уже на переднем плане.
+      if (res.status === 401) return null
       if (!res.ok) throw new Error(`/api/tree → HTTP ${res.status}`)
       const tree = (await res.json()) as TreeResponse
       if (seq !== reloadSeq.current) return tree
@@ -207,11 +264,13 @@ export default function App() {
       s.status === 'ready' ? { ...s, settings: { ...s.settings, ...patch } } : s,
     )
     try {
-      const res = await fetch('/api/ui/settings', {
+      const res = await authFetch('/api/ui/settings', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(patch),
       })
+      // 401: токен стёрт, TokenGate покажет onUnauthorized — откат тихий.
+      if (res.status === 401) return
       if (!res.ok) throw new Error(`/api/ui/settings → HTTP ${res.status}`)
     } catch (err) {
       // Настройка не применилась — откат к снимку и сообщение пользователю.
@@ -247,6 +306,12 @@ export default function App() {
     [reloadTree],
   )
 
+  // Security-слой (21.12.2026): сервер требует ключ, а в браузере его нет
+  // (или ключ неверный) — полноэкранный ввод вместо UI.
+  if (state.status === 'unauthorized') {
+    return <TokenGate onSubmit={handleTokenSubmit} invalid={state.invalid} />
+  }
+
   if (state.status === 'loading') {
     return <div className="app-status">{t('app.loading')}</div>
   }
@@ -268,6 +333,15 @@ export default function App() {
 
   return (
     <div className="app">
+      {/* Security-слой (21.12.2026): сервер слушает сеть — предупреждающий
+          баннер. Ключ вводится через TokenGate, запросы уходят с Bearer. */}
+      {meta?.network_mode && (
+        <div className="network-banner" role="status">
+          <span className="network-banner-icon" aria-hidden="true">⚠</span>
+          <span>{t('network.banner')}</span>
+          <span className="network-banner-hint">{t('network.bannerHint')}</span>
+        </div>
+      )}
       <header className="topbar">
         <div className="topbar-left">
           <TreeSwitcher

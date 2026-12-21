@@ -119,6 +119,24 @@ takes effect immediately, without a restart.
   graph and tree layout: hierarchical drawing, crossing minimization, genealogy visualization.
 
 
+## Security
+
+Single bearer token for the whole app — Web UI, REST `/api/*`, media `/media/*`
+and MCP `/mcp` (added 21.12.2026).
+
+- **localhost without env** — auth is off: no friction for local development.
+- **Network mode** (`FAMILYTREE_HOST` not `127.0.0.1`/`localhost`/`::1`) with an
+  empty `FAMILYTREE_TOKEN` env — the token is auto-generated at startup, saved
+  to `data/token` and reused across restarts; the path is printed to the console.
+- The UI keeps the token in localStorage (`familytree:token`) and sends every
+  request with `Authorization: Bearer`; on 401 a full-screen key entry appears
+  (TokenGate), and when the server is reachable on the network a warning banner
+  is shown. The startup console also prints the LAN addresses the server is
+  reachable at.
+- Protected: `/api/*` (except public `GET /api/meta`), `/mcp`, `/media/*`
+  (media also accepts the token via `?token=`). Details — in
+  [docs/API_CONTRACT.md](docs/API_CONTRACT.md), section «Авторизация».
+
 ## Adding a language
 
 1. Copy `frontend-react/src/i18n/locales/en.json` to
