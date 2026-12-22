@@ -1,0 +1,32 @@
+# FamilyTree («Родовое» / Kin Ledger) — развёртывание одной командой:
+#   docker compose up -d --build   →   http://localhost:8770
+#
+# Данные (БД, медиа, токен доступа) живут в volume familytree-data и
+# переживают пересоздание контейнера. Сброс данных: docker compose down -v.
+# Если порт 8770 занят другим процессом — поменяйте левый порт в ports
+# (например "8771:8770").
+services:
+  familytree:
+    build: .
+    image: familytree:latest
+    container_name: familytree
+    ports:
+      - "8770:8770"
+    environment:
+      FAMILYTREE_HOST: 0.0.0.0        # внутри контейнера биндим все интерфейсы
+      FAMILYTREE_PORT: "8770"
+      FAMILYTREE_DATA_DIR: /data
+      # FAMILYTREE_TOKEN: мой-токен   # раскомментировать, чтобы задать фиксированный
+      # токен вместо автогенерированного при первом старте
+    volumes:
+      - familytree-data:/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8770/api/meta', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+
+volumes:
+  familytree-data:

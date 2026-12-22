@@ -227,6 +227,25 @@ def test_mcp_gate_default_off(server_env):
     assert asyncio.run(_mcp_initialize(base)) is False
 
 
+def test_mcp_gate_fail_closed_on_storage_error(monkeypatch):
+    """Fail-closed: при сбое чтения настроек гейт выключает MCP (не включает).
+
+    Юнит-уровень: подменяем db.get_db так, чтобы чтение meta падало, и
+    проверяем, что mcp_enabled() возвращает False. Раньше (fail-open)
+    аварийная ветка возвращала True — MCP открывался при любом сбое
+    хранилища, что противоречило дефолту False (fail-closed — при сбое
+    MCP остаётся выключен).
+    """
+    from familytree import db as ft_db
+    from familytree import ui_settings
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("имитация сбоя хранилища настроек")
+
+    monkeypatch.setattr(ft_db, "get_db", _boom)
+    assert ui_settings.mcp_enabled() is False
+
+
 def test_mcp_gate_dynamic_reenable(server_env):
     """Переключение НА ЛЕТУ: false → 403, true → MCP работает (без рестарта)."""
     base = server_env

@@ -118,11 +118,13 @@ def mcp_enabled() -> bool:
     вступает в силу мгновенно, без рестарта сервера. SQLite-чтение дешёвое,
     write-транзакцию не держим (get_db на чужой коннект-менеджер, чистый read).
 
-    Fail-safe: при любой ошибке чтения (битая meta, занятая БД) — True,
-    гейт не должен ронять MCP из-за проблем с хранилищем настроек.
+    Fail-closed: при сбое хранилища (занятая БД, битый файл БД, отсутствие
+    таблицы meta) — False, MCP остаётся выключен. Согласовано с дефолтом
+    False: сбой хранилища настроек не должен открывать MCP. Битый JSON в
+    значении настройки сюда не ведёт: get_settings его гасит и отдаёт дефолты.
     """
     try:
         with db.get_db() as conn:
             return bool(get_settings(conn).get("mcp_enabled", False))
     except Exception:
-        return True
+        return False

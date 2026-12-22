@@ -34,6 +34,27 @@ No cloud, no telemetry — one process, one database, your data stays with you.
 
 ## Quick start
 
+### Docker — one command
+
+Only Docker is required (compose v2). From the repository root:
+
+```bash
+docker compose up -d --build
+```
+
+Open in a browser: **http://localhost:8770**. On the first run the database
+and the family tree are created automatically, and the server generates an
+access token (network mode): retrieve it with
+`docker compose exec familytree cat /data/token` and paste it into the form
+on the page.
+
+The database, media and token live in the `familytree-data` volume and survive
+container recreation (`docker compose down` → `docker compose up -d`). To
+remove all data entirely: `docker compose down -v`. If port 8770 is busy,
+change the mapping in `docker-compose.yml` (e.g. `"8771:8770"`).
+
+### Locally
+
 Requirements: **Python 3.14** and **Node.js ≥ 22** with npm.
 
 ```bash

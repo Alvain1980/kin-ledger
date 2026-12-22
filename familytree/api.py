@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import uuid
@@ -576,17 +577,28 @@ async def upload_media(
     description: str = Form(""),
     kind: Optional[MediaKind] = Form(None),
 ) -> dict[str, Any]:
-    with db.get_db() as conn:
-        person_or_404(conn, person_id)
-        data = await file.read()
-        if not data:
-            raise ApiError(400, "empty file")
-        media_kind = guess_kind(file.filename or "upload", kind)
+    # Async-эндпоинт не выполняет sync SQLite на event loop: и проверка человека
+    # (read), и запись (диск store_upload + SQLite add_media_row) — в рабочем
+    # потоке. Проверка — ДО чтения файла: на 404 не буферим аплоад и не пишем
+    # на диск. Async нужен лишь ради await file.read().
+    def _check_person() -> None:
+        with db.get_db() as conn:
+            person_or_404(conn, person_id)
+
+    await asyncio.to_thread(_check_person)
+    data = await file.read()
+    if not data:
+        raise ApiError(400, "empty file")
+    media_kind = guess_kind(file.filename or "upload", kind)
+
+    def _write() -> dict[str, Any]:
         source_path, url = store_upload(person_id, data, file.filename or "upload")
-        row = db.add_media_row(
-            conn, person_id, media_kind, title, description, source_path, url
-        )
-    return row
+        with db.get_db() as conn:
+            return db.add_media_row(
+                conn, person_id, media_kind, title, description, source_path, url
+            )
+
+    return await asyncio.to_thread(_write)
 
 
 @router.post("/api/people/{person_id}/media/link", status_code=201, response_model=Media)
@@ -765,6 +777,10 @@ async def patch_ui_settings(request: Request) -> dict[str, Any]:
 
     Тело — объект с любым подмножеством ключей UiSettings. Неизвестный ключ
     → 400, значение вне диапазона → 422 (ValidationError).
+
+    Write вынесен в поток (asyncio.to_thread, 22.12.2026): синхронная SQLite-
+    транзакция (BEGIN IMMEDIATE) не блокирует event loop при занятой БД (до
+    ~10s) — аналогично MCP-гейту. Async нужен лишь ради await request.body().
     """
     try:
         body = json.loads(await request.body() or b"{}")
@@ -775,9 +791,13 @@ async def patch_ui_settings(request: Request) -> dict[str, Any]:
     unknown = set(body) - set(UiSettings.model_fields)
     if unknown:
         raise ApiError(400, f"unknown settings keys: {sorted(unknown)}")
-    try:
+
+    def _write() -> dict[str, Any]:
         with db.get_db() as conn:
             return ui_settings.patch_settings(conn, body)
+
+    try:
+        return await asyncio.to_thread(_write)
     except ValidationError as exc:
         raise ApiError(422, _fmt_validation(exc))
 

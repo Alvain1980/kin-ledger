@@ -16,6 +16,7 @@ Security-слой (21.12.2026, дельта 22.12.2026): единый bearer-т�
 
 from __future__ import annotations
 
+import asyncio
 import json
 from contextlib import asynccontextmanager
 
@@ -64,7 +65,9 @@ class _McpMount:
     на КАЖДЫЙ запрос (ui_settings.mcp_enabled, без кеша) — PATCH
     /api/ui/settings вступает в силу мгновенно, без рестарта. При
     mcp_enabled=False ЛЮБОЙ запрос к /mcp и подпутям получает 403
-    (_reject_mcp); остальные маршруты гейт не затрагивает.
+    (_reject_mcp); остальные маршруты гейт не затрагивает. Чтение вынесено
+    в поток (asyncio.to_thread, 22.12.2026): синхронный SQLite-read внутри
+    async-обработчика не блокирует event loop (занятая БД ждёт коннект до 10s).
     """
 
     def __init__(self, sub_app: ASGIApp):
@@ -72,7 +75,7 @@ class _McpMount:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] in ("http", "websocket"):
-            if not ui_settings.mcp_enabled():
+            if not await asyncio.to_thread(ui_settings.mcp_enabled):
                 await _reject_mcp(scope, send)
                 return
             path = scope.get("path", "")

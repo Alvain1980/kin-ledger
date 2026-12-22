@@ -1,0 +1,23 @@
+# Git и метаданные
+.git/
+
+# Runtime-данные (БД и медиа) — никогда не запекать в образ
+data/
+
+# Фронтенд: node_modules и dist собираются внутри образа
+frontend-react/node_modules/
+frontend-react/dist/
+
+# Не нужно для рантайма
+tests/
+familytree_mcp/
+docs/
+Dockerfile
+docker-compose.yml
+.dockerignore
+
+# Кэши и артефакты
+**/__pycache__/
+**/*.pyc
+.pytest_cache/
+.venv/

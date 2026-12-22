@@ -33,6 +33,26 @@ English → [README.md](README.md)
 
 ## Быстрый старт
 
+### Docker — одной командой
+
+Нужен только Docker (compose v2). Из корня проекта:
+
+```bash
+docker compose up -d --build
+```
+
+Открыть в браузере: **http://localhost:8770**. При первом запуске автоматически
+создаются база данных и семейное дерево, а сервер генерирует токен доступа
+(network-режим): получить его — `docker compose exec familytree cat /data/token`,
+вставить в форму на странице.
+
+База, медиа и токен лежат в volume `familytree-data` и переживают пересоздание
+контейнера (`docker compose down` → `docker compose up -d`). Полностью удалить
+данные: `docker compose down -v`. Если порт 8770 занят — поменяйте маппинг в
+`docker-compose.yml` (например `"8771:8770"`).
+
+### Локально
+
 Требования: **Python 3.14** и **Node.js ≥ 22** с npm.
 
 ```bash
