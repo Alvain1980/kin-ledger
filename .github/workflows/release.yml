@@ -1,0 +1,50 @@
+name: Release
+
+# Релиз Windows-exe по тегу (например v0.1.0 → GitHub Release + asset
+# KinLedger.exe). Бинарник в git не попадает: dist/ в .gitignore, exe
+# живёт только как release asset. Тег должен указывать на коммит,
+# содержащий этот workflow.
+#
+# Запуск: git tag v0.1.0 && git push origin v0.1.0
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-exe:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+
+      - name: Install frontend dependencies
+        working-directory: frontend-react
+        run: npm ci
+
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+
+      # build_exe.py самодостаточен: npm run build (фронт), pip install
+      # requirements.txt при отсутствии зависимостей, установка PyInstaller,
+      # сборка --onefile и проверка dist/KinLedger.exe.
+      - name: Build exe
+        run: python build_exe.py
+
+      - name: Attach exe to GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          files: dist/KinLedger.exe
+          generate_release_notes: true
