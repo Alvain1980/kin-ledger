@@ -604,6 +604,11 @@ def main() -> int:
 
         with httpx.Client(base_url=BASE, timeout=10) as client:
             test_rest(client)
+            # MCP по умолчанию выключен (гейт /mcp → 403): перед MCP-roundtrip
+            # включаем его явно — как это делает пользователь в настройках.
+            r = client.patch("/api/ui/settings", json={"mcp_enabled": True})
+            check("mcp_enable", r.status_code == 200 and r.json().get("mcp_enabled") is True,
+                  f"PATCH mcp_enabled=true → {r.status_code} {r.text}")
         asyncio.run(mcp_roundtrip())
     finally:
         proc.terminate()

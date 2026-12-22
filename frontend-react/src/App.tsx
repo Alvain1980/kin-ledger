@@ -42,7 +42,7 @@ const DEFAULT_SETTINGS: UiSettings = {
   circle_size: 124,
   font_size: 14,
   texture_opacity: 1,
-  mcp_enabled: true,
+  mcp_enabled: false,
   font_family: 'sans',
 }
 

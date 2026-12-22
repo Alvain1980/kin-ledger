@@ -105,9 +105,45 @@ The app exposes its data over MCP: endpoint `/mcp`, streamable HTTP transport
 tree — people, unions, relationships, biography blocks, media and UI settings —
 at parity with the REST API.
 
-The toggle lives in **Settings → Integration**. When off, every request to
-`/mcp` receives **403**; the setting is read on each request, so flipping it
-takes effect immediately, without a restart.
+**MCP is off by default.** On a first run the integration is inactive — a
+request to `/mcp` receives **403**. Turn it on in the settings
+(**Settings → Integration → MCP**) or with
+`PATCH /api/ui/settings {"mcp_enabled": true}`; the setting is read on each
+request, so flipping it takes effect immediately, without a restart.
+
+### Connecting
+
+The recommended way is the stdio proxy `familytree_mcp/mcp_supervisor.py`:
+besides the tree tools it adds a backend lifecycle (`backend_start()` /
+`backend_status()` / `backend_stop()`). An opencode configuration example
+(where `<repo>` is the path to the cloned repository):
+
+```jsonc
+{
+  "mcp": {
+    "familytree": {
+      "type": "local",
+      "command": ["python", "<repo>/familytree_mcp/mcp_supervisor.py"],
+      "environment": {
+        "FAMILYTREE_TOKEN": "<key from settings: Settings → Integration → Access key → Generate>"
+      },
+      "enabled": true
+    }
+  }
+}
+```
+
+**Token (presence-auth).** If a token is set on the server, a connection
+without the key receives **401** on `/mcp`. The key is generated in the
+settings (**Settings → Integration → Access key → Generate**) and goes into
+the `environment` block: the proxy reads env only at import time, so after a
+token rotation the MCP process in opencode must be restarted. For a direct
+HTTP connection the key is sent as the `Authorization: Bearer <token>` header.
+
+As an alternative, you can connect straight to the backend's HTTP MCP (then
+you manage the process yourself, `python run.py` in the project root). With a
+token enabled, requests to `/mcp` require the `Authorization: Bearer <token>`
+header; the `?token=` query works only for `/media/*` (see Security).
 
 ## Documentation
 

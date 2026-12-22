@@ -123,6 +123,6 @@ def mcp_enabled() -> bool:
     """
     try:
         with db.get_db() as conn:
-            return bool(get_settings(conn).get("mcp_enabled", True))
+            return bool(get_settings(conn).get("mcp_enabled", False))
     except Exception:
         return True

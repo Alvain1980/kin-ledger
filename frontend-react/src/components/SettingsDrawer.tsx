@@ -1,8 +1,8 @@
 // SettingsDrawer — правый drawer настроек интерфейса (дельта 20.12.2026).
 //
-// Секции: Внешний вид (тема/шрифт/размеры/текстура), Язык (сегмент из
-// реестра локалей — самоназвание из ресурса, не хардкод), Интеграция
-// (тумблер MCP + пояснение), О проекте. Контролы в палитре проекта
+// Секции: Внешний вид (тема/шрифт/размеры/текстура), Язык (вертикальный
+// list-view из реестра локалей — самоназвание из ресурса, не хардкод),
+// Интеграция (тумблер MCP + пояснение), О проекте. Контролы в палитре проекта
 // (amber-акцент): сегменты, слайдеры, switch — стили .settings-* в app.css.
 //
 // Значения применяются на лету: слайдеры ведут локальный state (мгновенный
@@ -306,15 +306,17 @@ export default function SettingsDrawer({ open, settings, onPatch, onClose }: Set
         </Section>
 
         <Section title={t('settings.language')}>
-          {/* Сегмент языка из реестра локалей (тот же стор, что у глобуса):
-              самоназвание — ключ __name ресурса локали; добавление языка
-              сюда не требует правок. */}
-          <div className="settings-seg settings-seg--full" role="group" aria-label={t('settings.language')}>
+          {/* Язык: вертикальный list-view из реестра локалей (тот же стор,
+              что у глобуса) — самоназвание из ключа __name ресурса локали;
+              новый файл в i18n/locales/*.json автоматически добавляет строку.
+              Список скроллится при большом числе языков (max-height в CSS);
+              активный подсвечен amber-подложкой (тон .settings-seg-btn). */}
+          <div className="settings-lang-list" role="group" aria-label={t('settings.language')}>
             {locales.map((loc) => (
               <button
                 key={loc.code}
                 type="button"
-                className={`settings-seg-btn${lang === loc.code ? ' active' : ''}`}
+                className={`settings-lang-item${lang === loc.code ? ' active' : ''}`}
                 aria-pressed={lang === loc.code}
                 onClick={() => setLang(loc.code as Lang)}
               >

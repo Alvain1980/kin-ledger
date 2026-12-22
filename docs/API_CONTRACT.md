@@ -284,7 +284,7 @@ families числятся явно — у них нет FK-каскада). 404,
 Настройки интерфейса, хранятся в `meta` (ключ `ui.settings`), всегда полный объект:
 ```json
 {"theme": "dark|light", "circle_size": 124, "font_size": 14, "texture_opacity": 1.0,
- "font_family": "sans", "mcp_enabled": true}
+ "font_family": "sans", "mcp_enabled": false}
 ```
 - `theme` — палитра: `dark` (тёмная, по умолчанию) / `light`.
 - `circle_size` — диаметр кружка, px (80–200); от него же масштабируются зазоры layout.
@@ -292,7 +292,7 @@ families числятся явно — у них нет FK-каскада). 404,
 - `texture_opacity` — сила процедурной текстуры фона (0–1).
 - `font_family` — UI-шрифт: `sans` (по умолчанию) / `serif` / `round`; применяется
   фронтендом через CSS-переменную `--font-ui` (входит в FRONTEND_APPLIED).
-- `mcp_enabled` — рубильник MCP (по умолчанию `true`); **не** CSS-настройка, в
+- `mcp_enabled` — рубильник MCP (по умолчанию `false`, включается явно); **не** CSS-настройка, в
   FRONTEND_APPLIED не входит. Гейт живёт в `_McpMount.__call__` и читает настройку
   на **каждый запрос** без кеша: при `false` точный `/mcp` и все подпути `/mcp/...`
   отвечают **403** с телом `{"detail": "MCP отключён в настройках интерфейса"}` —

@@ -131,7 +131,7 @@ def test_settings_defaults_and_existing_keys(server_env):
     assert r.status_code == 200
     s = r.json()
     # новые ключи с зафиксированными дефолтами
-    assert s["mcp_enabled"] is True
+    assert s["mcp_enabled"] is False
     assert s["font_family"] == "sans"
     # существующие ключи не сломаны
     assert s["theme"] == "dark"
@@ -146,7 +146,7 @@ def test_settings_defaults_and_existing_keys(server_env):
     r3 = httpx.patch(f"{base}/api/ui/settings", json={"circle_size": 150}, timeout=5)
     assert r3.json()["circle_size"] == 150
     assert r3.json()["theme"] == "light"  # частичное слияние целое
-    assert r3.json()["mcp_enabled"] is True
+    assert r3.json()["mcp_enabled"] is False
 
     # невалидное значение font_family → 422, запись не меняется
     bad = httpx.patch(
@@ -213,6 +213,18 @@ def test_mcp_gate_blocks_when_disabled(server_env):
     # не-/mcp маршруты не затрагиваются
     assert httpx.get(f"{base}/api/health", timeout=5).status_code == 200
     assert httpx.get(f"{base}/api/ui/settings", timeout=5).status_code == 200
+
+
+def test_mcp_gate_default_off(server_env):
+    """Свежий сервер без PATCH: MCP выключен по умолчанию → /mcp отвечает 403.
+
+    Прямое покрытие нового дефолта (mcp_enabled=False): гейт отклоняет запрос
+    ещё до всякого явного выключения.
+    """
+    base = server_env
+    p = httpx.post(f"{base}/mcp", json=_INITIALIZE_BODY, headers=_MCP_HEADERS, timeout=5)
+    assert p.status_code == 403, p.text
+    assert asyncio.run(_mcp_initialize(base)) is False
 
 
 def test_mcp_gate_dynamic_reenable(server_env):

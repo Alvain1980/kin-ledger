@@ -69,7 +69,7 @@
   "settings.tokenDeleteConfirmTitle": "Delete the key?",
   "settings.tokenDeleteConfirmText": "The key file will be removed from disk. On localhost authentication will be disabled — the server is open again, no key needed. The env key FAMILYTREE_TOKEN is not affected by deleting the file.",
   "settings.about": "About",
-  "settings.appName": "Родовое",
+  "settings.appName": "Kin Ledger",
   "settings.tagline": "a family tree under your control",
   "settings.openSource": "Open source · grow your tree freely",
 

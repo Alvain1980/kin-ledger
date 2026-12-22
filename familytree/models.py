@@ -178,7 +178,7 @@ class UiSettings(BaseModel):
     circle_size: int = Field(default=124, ge=80, le=200)  # диаметр кружка, px
     font_size: int = Field(default=14, ge=12, le=20)  # базовый шрифт подписей, px
     texture_opacity: float = Field(default=1.0, ge=0.0, le=1.0)
-    mcp_enabled: bool = True  # гейт /mcp: False → 403 на все запросы к /mcp
+    mcp_enabled: bool = False  # гейт /mcp: False → 403 на все запросы; дефолт выключен (включается явно)
     font_family: Literal["sans", "serif", "round"] = "sans"
 
 

@@ -1718,6 +1718,60 @@ body {
   outline-offset: 2px;
 }
 
+/* Шестерёнка настроек (дельта 22.12.2026, дизайн-ревью): глиф крупнее
+   (~19px вместо наследуемых 14) и видимая подложка в тон соседней
+   .theme-toggle-btn — иконки топбара в одном языке форм (round, --well
+   фон, --line рамка). OVERRIDE-слой поверх .icon-btn: правила идут ниже
+   в файле при той же специфичности. Hit-area 36×36 (дизайн-ревью: ≥32×32). */
+.settings-gear-btn {
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--line);
+  background: var(--well);
+  color: var(--muted);
+  font-size: 19px;
+  line-height: 1;
+  border-radius: var(--radius-pill);
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+.settings-gear-btn:hover {
+  background: var(--panel);
+  color: var(--ink);
+}
+
+.settings-gear-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Глобус языка (🌐): та же обработка, что у .settings-gear-btn — крупнее
+   (~19px вместо наследуемых 14) и с видимой подложкой, чтобы иконки топбара
+   (тема / язык / настройки) были в одном языке форм. OVERRIDE-слой поверх
+   .icon-btn (32×32, transparent): правила ниже в файле при той же
+   специфичности. Дельта 22.12.2026. */
+.lang-globe-btn {
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--line);
+  background: var(--well);
+  color: var(--muted);
+  font-size: 19px;
+  line-height: 1;
+  border-radius: var(--radius-pill);
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+.lang-globe-btn:hover {
+  background: var(--panel);
+  color: var(--ink);
+}
+
+.lang-globe-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 /* ============ TreeSwitcher — макро-переключатель деревьев (запрос 13.12)
    Одна БД → много деревьев. Пилюля-триггер в топбаре + выпадающее меню
    (список / создать / переименовать / удалить). Палитра — те же переменные. */
@@ -2852,6 +2906,53 @@ button.feed-rel-chip:hover {
 .settings-seg-preview {
   font-size: 13px;
   letter-spacing: 0.02em;
+}
+
+/* Вертикальный список языков (list-view, дельта 22.12.2026): строки во всю
+   ширину из реестра локалей (самоназвание __name); при большом числе языков
+   список скроллится (max-height), активный — amber-подложка как у
+   .settings-seg-btn.active. Тон контейнера — как у .settings-seg/--well. */
+.settings-lang-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 240px;
+  overflow-y: auto;
+  padding: 4px;
+  background: var(--well);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+}
+
+.settings-lang-item {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  border: none;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  padding: 8px 12px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.settings-lang-item:hover {
+  background: var(--panel);
+}
+
+.settings-lang-item.active {
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+
+.settings-lang-item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 /* Слайдер в палитре проекта: тонкий трек + amber-кружок. */

@@ -74,6 +74,12 @@ def mcp_env(temp_db, monkeypatch):
         log.close()
         pytest.fail(f"сервер не поднялся; лог: {log_path.read_text(encoding='utf-8', errors='replace')[-2000:]}")
 
+    # MCP по умолчанию выключен (гейт /mcp → 403): тесты MCP-инструментов
+    # включают его явно — как это делает пользователь в настройках.
+    r = httpx.patch(f"{base}/api/ui/settings", json={"mcp_enabled": True}, timeout=5)
+    assert r.status_code == 200, f"включение MCP не сработало: {r.status_code} {r.text}"
+    assert r.json().get("mcp_enabled") is True
+
     yield base, ids
 
     proc.terminate()
