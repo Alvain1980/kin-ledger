@@ -19,6 +19,15 @@ import subprocess
 import sys
 from pathlib import Path
 
+# Консоль Windows-раннера (CI) может быть cp1252, а не UTF-8 — русские
+# сообщения сборки падают с UnicodeEncodeError. Принудительно UTF-8 для
+# stdout/stderr, чтобы кириллица печаталась в любом окружении.
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8")
+    except (AttributeError, ValueError):
+        pass
+
 ROOT = Path(__file__).resolve().parent
 FRONTEND = ROOT / "frontend-react"
 DIST = ROOT / "dist"
