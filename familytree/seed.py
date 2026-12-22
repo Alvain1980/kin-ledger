@@ -25,6 +25,8 @@
 
 from __future__ import annotations
 
+import os
+
 from . import db
 
 FAMILY_NAME = "Ивановы — Кузнецовы"
@@ -145,7 +147,10 @@ def seed_if_empty(verbose: bool = True) -> bool:
     if not is_empty():
         return False
     _seed()
-    if verbose:
+    # exe-ланчер (exe_launcher.py) выставляет KINLEDGER_QUIET_SEED: консоль
+    # релизного exe показывать только баннер launcher'а. docker/run.py флаг
+    # не выставляет и печатает как раньше.
+    if verbose and not os.environ.get("KINLEDGER_QUIET_SEED"):
         print("seeded demo family")
     return True
 

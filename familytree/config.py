@@ -89,9 +89,9 @@ def delete_token_file() -> None:
 
 def print_token_notice(reason: str) -> None:
     """Печать ключа в консоль — единый стиль с network-автогеном."""
-    print(f"[FamilyTree] {reason}", flush=True)
+    print(f"[Kin Ledger] {reason}", flush=True)
     print(
-        f"[FamilyTree] Ключ доступа лежит в {TOKEN_FILE} — это bearer-ключ для "
+        f"[Kin Ledger] Ключ доступа лежит в {TOKEN_FILE} — это bearer-ключ для "
         "Web UI, REST /api/* и MCP /mcp (заголовок Authorization: Bearer <token>). "
         "Не публикуйте его.",
         flush=True,

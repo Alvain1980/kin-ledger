@@ -403,7 +403,7 @@ def test_auth_token_generate_delete_live(server_factory):
     assert token_file.exists(), "файл токена не создан"
     assert token_file.read_text(encoding="utf-8").strip() == token
     log_text = (data_dir / "server.log").read_text(encoding="utf-8", errors="replace")
-    assert "[FamilyTree]" in log_text and "ключ доступа сгенерирован" in log_text, (
+    assert "[Kin Ledger]" in log_text and "ключ доступа сгенерирован" in log_text, (
         "печать ключа в консоль не найдена в логе"
     )
 

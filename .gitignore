@@ -3,6 +3,8 @@ node_modules/
 
 # Сборка
 dist/
+build/
+KinLedger.spec
 
 # Данные и бэкенд-артефакты
 data/

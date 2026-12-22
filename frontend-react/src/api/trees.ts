@@ -5,16 +5,17 @@
 
 import type { OkResponse, Tree, TreesResponse } from './types'
 import { json, JSON_HEADERS } from './people'
+import { authFetch } from './token'
 
 /** GET /api/trees — список всех деревьев (с числом людей в каждом). */
 export async function listTrees(): Promise<TreesResponse> {
-  const res = await fetch('/api/trees')
+  const res = await authFetch('/api/trees')
   return json<TreesResponse>(res)
 }
 
 /** POST /api/trees — создать дерево (201 → Tree). Пустое имя → 400. */
 export async function createTree(name: string): Promise<Tree> {
-  const res = await fetch('/api/trees', {
+  const res = await authFetch('/api/trees', {
     method: 'POST',
     headers: JSON_HEADERS,
     body: JSON.stringify({ name }),
@@ -24,7 +25,7 @@ export async function createTree(name: string): Promise<Tree> {
 
 /** PATCH /api/trees/{id} — переименовать дерево (Tree; 404 если не найдено). */
 export async function renameTree(id: string, name: string): Promise<Tree> {
-  const res = await fetch(`/api/trees/${encodeURIComponent(id)}`, {
+  const res = await authFetch(`/api/trees/${encodeURIComponent(id)}`, {
     method: 'PATCH',
     headers: JSON_HEADERS,
     body: JSON.stringify({ name }),
@@ -34,6 +35,6 @@ export async function renameTree(id: string, name: string): Promise<Tree> {
 
 /** DELETE /api/trees/{id} — удалить дерево вместе со всеми его людьми. */
 export async function deleteTree(id: string): Promise<OkResponse> {
-  const res = await fetch(`/api/trees/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  const res = await authFetch(`/api/trees/${encodeURIComponent(id)}`, { method: 'DELETE' })
   return json<OkResponse>(res)
 }
