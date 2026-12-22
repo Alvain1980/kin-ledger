@@ -1,7 +1,8 @@
 # FamilyTree — бэкенд (Python 3.14). Pinned версии актуального окружения.
 fastapi==0.141.1
 uvicorn==0.46.0
-mcp==1.27.0
+mcp[cli]==1.27.0  # [cli] extra тянет typer: нужен для PyInstaller --collect-submodules mcp (иначе чистый CI-раннер падает на ModuleNotFoundError: typer)
+websockets==17.4  # тянется --collect-submodules mcp через mcp.client.websocket: без него анализ PyInstaller падает на ModuleNotFoundError: websockets
 python-multipart==0.0.26
 httpx==0.28.1
 # ключевые транзитивные (зафиксированы под данное окружение):
