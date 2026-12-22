@@ -102,6 +102,8 @@ except OSError:
 # ---------------------------------------------------------------------------
 # 1b) KinLedger.ini — конфиг exe (решения владельца 22.12.2026): создаётся
 #     автоматически при первом запуске, дефолты — активными строками.
+#     Дефолтный порт exe-режима — 8888 (режим docker/run.py оставляет
+#     стандартные 8770 через FAMILYTREE_PORT).
 #     Env-переменные ПРИОРИТЕТНЕЕ ini: выставляем через setdefault, чтобы
 #     явно заданный FAMILYTREE_PORT/HOST не перебивался значением из файла.
 # ---------------------------------------------------------------------------
@@ -117,7 +119,7 @@ if not os.path.exists(INI_PATH):
     try:
         with open(INI_PATH, "w", encoding="utf-8") as _fh:
             _fh.write("# KinLedger server settings.\n")
-            _fh.write("port=8770\n")
+            _fh.write("port=8888\n")
             _fh.write("host=127.0.0.1\n")
     except OSError:
         pass  # не удалось создать — работаем с env/дефолтами config
@@ -220,7 +222,7 @@ def _print_port_busy() -> None:
         "the server was not started.\n"
         "[Kin Ledger] Pick a free port in the settings file:\n"
         f"[Kin Ledger]     {INI_PATH}\n"
-        "[Kin Ledger] Example: port=8888. Restart KinLedger.exe after editing it.",
+        "[Kin Ledger] Example: port=8890. Restart KinLedger.exe after editing it.",
         flush=True,
     )
 
