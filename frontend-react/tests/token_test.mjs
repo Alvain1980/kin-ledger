@@ -13,14 +13,32 @@
 //  T5 resolveMediaUrl: data:/внешний URL → токен НЕ добавляется.
 //  T6 resolveMediaUrl: null/undefined/пусто → null.
 //  T7 isInlinePdf: /media/x.pdf?token=… остаётся инлайн-кандидатом.
+//  T8 authFetch: заголовок Authorization: Bearer при заданном токене;
+//     без токена — без заголовка.
+//  T9 authFetch: 401 при неподменённом токене → clearToken + событие
+//     familytree:unauthorized (существующее поведение).
+//  T10 authFetch-гонка с генерацией (дельта 22.12.2026): запрос ушёл со
+//     старым токеном, к моменту 401 в хранилище новый → РЕТРАЙ один раз
+//     с новым (200), событие НЕ всплывает, токен сохранён.
+//  T11 authFetch: ретрай тоже 401 → clearToken + unauthorized (один ретрай,
+//     бесконечного цикла нет).
+//  T12 authFetch: 200 → без side-эффектов (события нет, токен цел).
 
 import assert from 'node:assert/strict'
 
-import { clearToken, getToken, setToken } from '../src/api/token.ts'
+import {
+  authFetch,
+  clearToken,
+  getToken,
+  onUnauthorized,
+  setToken,
+} from '../src/api/token.ts'
 import { isInlinePdf, resolveMediaUrl } from '../src/api/media.ts'
 
 let passed = 0
 let failed = 0
+/** Асинхронные тесты: отложенный последовательный запуск (после синхронных). */
+const asyncTests = []
 function t(name, fn) {
   try {
     fn()
@@ -30,6 +48,11 @@ function t(name, fn) {
     failed += 1
     console.log(`  FAIL ${name}: ${e.message}`)
   }
+}
+
+/** Асинхронный тест: рантайм не интерливинг-шарит window/fetch-моки. */
+function tAsync(name, fn) {
+  asyncTests.push({ name, fn })
 }
 
 /** In-memory паритет localStorage для тестов (window-мок). */
@@ -113,6 +136,177 @@ t('T7 isInlinePdf: /media/x.pdf?token=… — инлайн-кандидат', ()
   assert.equal(isInlinePdf('/media/pid/doc.pdf'), true)
   assert.equal(isInlinePdf('https://x.com/doc.pdf'), false)
 })
+
+// ---------- T8–T12 authFetch (дельта 22.12.2026) ----------
+// Асинхронные: запускаются последовательно в конце файла (tAsync), чтобы
+// window/fetch-моки одного теста не интерливинг-лись с другим.
+
+/** window-мок с подписчиками событий (для familytree:unauthorized). */
+function memWindowWithEvents() {
+  const map = new Map()
+  const listeners = new Map()
+  return {
+    localStorage: {
+      getItem: (k) => (map.has(k) ? map.get(k) : null),
+      setItem: (k, v) => map.set(k, String(v)),
+      removeItem: (k) => map.delete(k),
+    },
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, [])
+      listeners.get(type).push(fn)
+    },
+    removeEventListener(type, fn) {
+      const arr = listeners.get(type)
+      if (arr) listeners.set(type, arr.filter((f) => f !== fn))
+    },
+    dispatchEvent(ev) {
+      const arr = listeners.get(ev.type)
+      if (arr) for (const fn of [...arr]) fn(ev)
+      return true
+    },
+  }
+}
+
+/** Мок fetch с очередью ответов; записывает вызовы в calls. */
+function mockFetch(responses) {
+  const calls = []
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url, auth: init?.headers?.get?.('Authorization') ?? null })
+    const res = responses.shift()
+    if (res === undefined) throw new Error('mockFetch: нет больше ответов')
+    return { status: res.status, ok: res.status < 400 }
+  }
+  return calls
+}
+
+const realFetch = globalThis.fetch
+
+tAsync('T8 authFetch: Bearer при заданном токене, без заголовка без него', async () => {
+  globalThis.window = memWindowWithEvents()
+  const calls = mockFetch([{ status: 200 }, { status: 200 }])
+  try {
+    setToken('tok-A')
+    await authFetch('/api/tree')
+    assert.equal(calls[0].auth, 'Bearer tok-A')
+    clearToken()
+    await authFetch('/api/tree')
+    assert.equal(calls[1].auth, null)
+  } finally {
+    globalThis.fetch = realFetch
+    delete globalThis.window
+  }
+})
+
+tAsync('T9 authFetch: 401 (токен не менялся) → clearToken + unauthorized', async () => {
+  globalThis.window = memWindowWithEvents()
+  const calls = mockFetch([{ status: 401 }])
+  let events = 0
+  try {
+    setToken('tok-old')
+    const off = onUnauthorized(() => { events += 1 })
+    const res = await authFetch('/api/tree')
+    off()
+    assert.equal(res.status, 401)
+    assert.equal(calls.length, 1) // ретрая нет — токен не менялся
+    assert.equal(getToken(), null) // токен стёрт
+    assert.equal(events, 1) // событие поднято
+  } finally {
+    globalThis.fetch = realFetch
+    delete globalThis.window
+  }
+})
+
+tAsync('T10 authFetch-гонка: 401, но в хранилище новый токен → ретрай 200, без события', async () => {
+  globalThis.window = memWindowWithEvents()
+  let events = 0
+  const responses = [{ status: 401 }, { status: 200 }]
+  const calls = []
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url, auth: init?.headers?.get?.('Authorization') ?? null })
+    if (calls.length === 1) {
+      // имитируем гонку: пока запрос в полёте, пользователь сгенерировал
+      // ключ и setToken(новый) уже отработал
+      setToken('tok-NEW')
+    }
+    const res = responses.shift()
+    return { status: res.status, ok: res.status < 400 }
+  }
+  try {
+    setToken('tok-OLD')
+    const off = onUnauthorized(() => { events += 1 })
+    const res = await authFetch('/api/tree')
+    off()
+    assert.equal(res.status, 200)
+    assert.equal(calls.length, 2) // ровно один ретрай
+    assert.equal(calls[0].auth, 'Bearer tok-OLD')
+    assert.equal(calls[1].auth, 'Bearer tok-NEW') // ретрай с НОВЫМ токеном
+    assert.equal(getToken(), 'tok-NEW') // токен сохранён
+    assert.equal(events, 0) // TokenGate НЕ мигнул
+  } finally {
+    globalThis.fetch = realFetch
+    delete globalThis.window
+  }
+})
+
+tAsync('T11 authFetch: ретрай тоже 401 → clearToken + unauthorized (один ретрай)', async () => {
+  globalThis.window = memWindowWithEvents()
+  let events = 0
+  const responses = [{ status: 401 }, { status: 401 }]
+  const calls = []
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url, auth: init?.headers?.get?.('Authorization') ?? null })
+    if (calls.length === 1) {
+      // гонка: к моменту 401 токен уже подменён на новый
+      setToken('tok-NEW')
+    }
+    const res = responses.shift()
+    return { status: res.status, ok: res.status < 400 }
+  }
+  try {
+    setToken('tok-OLD')
+    const off = onUnauthorized(() => { events += 1 })
+    const res = await authFetch('/api/tree')
+    off()
+    assert.equal(res.status, 401)
+    assert.equal(calls.length, 2) // ровно один ретрай, без цикла
+    assert.equal(calls[1].auth, 'Bearer tok-NEW') // ретрай ушёл с новым
+    assert.equal(getToken(), null) // после двойного 401 токен стёрт
+    assert.equal(events, 1)
+  } finally {
+    globalThis.fetch = realFetch
+    delete globalThis.window
+  }
+})
+
+tAsync('T12 authFetch: 200 → без side-эффектов', async () => {
+  globalThis.window = memWindowWithEvents()
+  let events = 0
+  mockFetch([{ status: 200 }])
+  try {
+    setToken('tok-OK')
+    const off = onUnauthorized(() => { events += 1 })
+    const res = await authFetch('/api/tree')
+    off()
+    assert.equal(res.status, 200)
+    assert.equal(getToken(), 'tok-OK')
+    assert.equal(events, 0)
+  } finally {
+    globalThis.fetch = realFetch
+    delete globalThis.window
+  }
+})
+
+// Асинхронные тесты — последовательно, после синхронных.
+for (const { name, fn } of asyncTests) {
+  try {
+    await fn()
+    passed += 1
+    console.log(`  ok ${name}`)
+  } catch (e) {
+    failed += 1
+    console.log(`  FAIL ${name}: ${e.message}`)
+  }
+}
 
 console.log(`token_test: ${passed}/${passed + failed} PASS`)
 if (failed > 0) process.exit(1)

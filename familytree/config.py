@@ -8,6 +8,12 @@ smoke-тестом для изоляции; по умолчанию — <project
 Сетевой доступ (дельта 21.12.2026): HOST — env FAMILYTREE_HOST, дефолт
 127.0.0.1. Хост вне (127.0.0.1, localhost, ::1) = network-режим: для
 сетевых запросов требуется bearer-токен (см. familytree/auth.py).
+
+Живой токен (дельта 22.12.2026): presence токена (env FAMILYTREE_TOKEN
+или файл <DATA_DIR>/token) включает auth на ВСЕХ поверхностях, включая
+localhost. TokenProvider определяет актуальный токен на каждый запрос
+(env → файл, кэш по mtime+size) — генерация/ротация/удаление ключа через
+настройки (REST /api/auth/token) действует сразу, без рестарта.
 """
 
 import os
@@ -48,6 +54,94 @@ def _token_file_reuse() -> str | None:
     return value or None
 
 
+def env_token() -> str | None:
+    """Env FAMILYTREE_TOKEN, если задан (непустой после strip); иначе None."""
+    value = os.environ.get("FAMILYTREE_TOKEN", "").strip()
+    return value or None
+
+
+def new_token() -> str:
+    """Новый bearer-токен (secrets.token_urlsafe(24), формат автогена)."""
+    return secrets.token_urlsafe(24)
+
+
+def write_token_file(token: str) -> None:
+    """Записать токен в <DATA_DIR>/token (перетирает старый = ротация).
+
+    Атомарно: temp-файл + os.replace (атомарен и на Windows). Обычный
+    write_text усёкает файл прежде, чем запишет новое — запрос, заглянувший
+    в это окно при ротации, увидел бы пустой файл и (presence-семантика:
+    пустой = нет токена) прошёл бы без аутентификации.
+    """
+    TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = TOKEN_FILE.with_name(TOKEN_FILE.name + ".tmp")
+    tmp.write_text(token, encoding="utf-8")
+    os.replace(tmp, TOKEN_FILE)
+
+
+def delete_token_file() -> None:
+    """Удалить файл токена, если он есть (нет файла / гонка — тихо)."""
+    try:
+        TOKEN_FILE.unlink()
+    except OSError:
+        pass
+
+
+def print_token_notice(reason: str) -> None:
+    """Печать ключа в консоль — единый стиль с network-автогеном."""
+    print(f"[FamilyTree] {reason}", flush=True)
+    print(
+        f"[FamilyTree] Ключ доступа лежит в {TOKEN_FILE} — это bearer-ключ для "
+        "Web UI, REST /api/* и MCP /mcp (заголовок Authorization: Bearer <token>). "
+        "Не публикуйте его.",
+        flush=True,
+    )
+
+
+class TokenProvider:
+    """Актуальный bearer-токен на каждый запрос (живой auth, 22.12.2026).
+
+    resolve(): env FAMILYTREE_TOKEN приоритетнее → иначе файл
+    <DATA_DIR>/token (есть → используется; нет/пустой → None = auth выключен).
+    Кэш по (mtime_ns, size): файл перечитывается только при изменении,
+    иначе stat на каждый запрос (дешевле чтения; SQLite уже per-request).
+
+    Отличие от resolve_token (стартовый резолв): здесь файл токена
+    учитывается ВСЕГДА, не только в network-режиме — presence файла =
+    auth везде, включая localhost (решение владельца 21.12.2026, дельта
+    генерации ключа через настройки 22.12.2026).
+    """
+
+    def __init__(self) -> None:
+        self._cache_key: tuple[int, int] | None = None
+        self._cache_token: str | None = None
+
+    def _file_token(self) -> str | None:
+        try:
+            st = TOKEN_FILE.stat()
+        except OSError:
+            self._cache_key = None
+            self._cache_token = None
+            return None
+        key = (st.st_mtime_ns, st.st_size)
+        if self._cache_key == key:
+            return self._cache_token
+        value = _token_file_reuse()
+        self._cache_key = key
+        self._cache_token = value
+        return value
+
+    def current(self) -> tuple[str | None, str | None]:
+        """(токен, источник): источник — 'env', 'file' или None."""
+        env = env_token()
+        if env:
+            return env, "env"
+        file_token = self._file_token()
+        if file_token:
+            return file_token, "file"
+        return None, None
+
+
 def resolve_token(*, network: bool) -> str | None:
     """Резолв единого bearer-токена по правилам владельца (21.12.2026).
 
@@ -57,29 +151,20 @@ def resolve_token(*, network: bool) -> str | None:
       → secrets.token_urlsafe(24), запись в файл и печать в консоль с
       предупреждением;
     - localhost и env пуст → None = auth выключен (как до security-слоя);
-      файл токена при этом игнорируется.
+      файл токена при этом игнорируется (живой учёт файла — за
+      TokenProvider: presence файла включает auth на каждом запросе).
     """
-    env_token = os.environ.get("FAMILYTREE_TOKEN", "").strip()
-    if env_token:
-        return env_token
+    env = env_token()
+    if env:
+        return env
     if not network:
         return None
     existing = _token_file_reuse()
     if existing:
         return existing
-    token = secrets.token_urlsafe(24)
-    TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
-    TOKEN_FILE.write_text(token, encoding="utf-8")
-    print(
-        "[FamilyTree] network-режим: сгенерирован токен доступа.",
-        flush=True,
-    )
-    print(
-        f"[FamilyTree] Ключ доступа лежит в {TOKEN_FILE} — это bearer-ключ для "
-        "Web UI, REST /api/* и MCP /mcp (заголовок Authorization: Bearer <token>). "
-        "Не публикуйте его.",
-        flush=True,
-    )
+    token = new_token()
+    write_token_file(token)
+    print_token_notice("network-режим: сгенерирован токен доступа.")
     return token
 
 

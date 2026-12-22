@@ -118,16 +118,40 @@ takes effect immediately, without a restart.
 - [docs/LAYOUT_REFERENCES.md](docs/LAYOUT_REFERENCES.md) — bibliography on
   graph and tree layout: hierarchical drawing, crossing minimization, genealogy visualization.
 
+## Updating
+
+Updating is `git pull` + restart: then proceed as on first run
+(`python run.py`). User data is not affected by updates.
+
+- **Data is preserved**: the database (`data/familytree.db`) and media
+  (`data/`) live outside git; updates do not touch them. With a custom
+  `FAMILYTREE_DATA_DIR` — the same rule applies.
+- **Migrations are applied automatically**: on every start `init_db()` checks
+  the schema and applies migrations (new fields, new tables); on an
+  already-migrated database it is a no-op. No manual SQL required.
+- **Dependencies**: if `requirements.txt` changed after `git pull`, run
+  `pip install -r requirements.txt`.
+- **Backups**: migrations that move data copy the database to
+  `data/backups/` (`familytree.db.pre-<migration-name>-<timestamp>`) before
+  making changes (e.g., bio → bio_blocks, spouse → families). Additive
+  migrations (new columns with DEFAULT) do not create backups — they do not
+  destroy data.
+- **Downgrade-safe**: all migrations are additive; an older version of the app
+  ignores new columns and keeps working on the same database.
 
 ## Security
 
 Single bearer token for the whole app — Web UI, REST `/api/*`, media `/media/*`
-and MCP `/mcp` (added 21.12.2026).
+and MCP `/mcp` (added 21.12.2026; presence semantics since 22.12 — the key can
+be generated in Settings → Integration, block "Access key").
 
-- **localhost without env** — auth is off: no friction for local development.
-- **Network mode** (`FAMILYTREE_HOST` not `127.0.0.1`/`localhost`/`::1`) with an
-  empty `FAMILYTREE_TOKEN` env — the token is auto-generated at startup, saved
-  to `data/token` and reused across restarts; the path is printed to the console.
+- **Token present** (`FAMILYTREE_TOKEN` env or the `<DATA_DIR>/token` file) —
+  auth is required everywhere, including localhost. The token is resolved per
+  request: generating/rotating/deleting it takes effect immediately, no restart.
+- **No token** — localhost is open without friction (dev default). In network
+  mode (`FAMILYTREE_HOST` not `127.0.0.1`/`localhost`/`::1`) with an empty env —
+  the token is auto-generated at startup, saved to `data/token` and reused
+  across restarts; the path is printed to the console.
 - The UI keeps the token in localStorage (`familytree:token`) and sends every
   request with `Authorization: Bearer`; on 401 a full-screen key entry appears
   (TokenGate), and when the server is reachable on the network a warning banner

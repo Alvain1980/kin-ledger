@@ -1,11 +1,14 @@
 """Единый bearer-токен доступа (security-слой, 21.12.2026).
 
-Правила (решения владельца 21.12.2026):
+Правила (решения владельца 21.12.2026, дельта 22.12.2026):
 - ОДИН токен на всё: Web UI + REST /api/* + MCP /mcp + раздача /media.
-- Источник: env FAMILYTREE_TOKEN приоритетный; если хост сетевой и env пуст —
-  токен генерируется/переиспользуется из <DATA_DIR>/token (config.resolve_token).
-- localhost без env → токен None → auth ВЫКЛЮЧЕН (локальный пользователь не
-  платит трением); файл токена при этом игнорируется.
+- Источник: env FAMILYTREE_TOKEN приоритетный; иначе файл <DATA_DIR>/token.
+- Presence токена (env ИЛИ файл) = auth на ВСЕХ поверхностях, включая
+  localhost. Токен определяется на каждый запрос (config.TokenProvider,
+  кэш по mtime+size): live-генерация/ротация/удаление ключа через настройки
+  (REST /api/auth/token) действует сразу, без рестарта.
+- Токена нет → localhost открыт без трения (dev-дефолт); network-бинд
+  по-прежнему автогенерит токен при старте (config.resolve_token).
 
 Подключение (app.py::wrap_auth): ASGI-обёртка, которая для защищённых путей
 проверяет заголовок `Authorization: Bearer <token>`, иначе отвечает
@@ -65,7 +68,11 @@ def query_token(scope: Scope) -> str | None:
     return token or None
 
 
-def install_auth(app: ASGIApp, is_protected: Callable[[str, str], bool]) -> ASGIApp:
+def install_auth(
+    app: ASGIApp,
+    is_protected: Callable[[str, str], bool],
+    token_provider: Callable[[], str | None] | None = None,
+) -> ASGIApp:
     """ASGI-обёртка: защищённые пути (is_protected(path, method)) требуют токен.
 
     - http: 401 JSON {"detail": "auth required"};
@@ -73,6 +80,12 @@ def install_auth(app: ASGIApp, is_protected: Callable[[str, str], bool]) -> ASGI
       подход, что у гейта _McpMount.
     Источник токена: заголовок Authorization; для путей /media — также ?token=.
     app — внутреннее приложение (FastAPI) с состоянием auth_token.
+
+    Актуальный токен СЕРВЕРА определяется на каждый запрос (дельта
+    22.12.2026): token_provider() (env → файл <DATA_DIR>/token, кэш по
+    mtime+size) — live-генерация/ротация/удаление ключа через настройки
+    действует сразу, без рестарта. Без token_provider — снимок
+    app.state.auth_token на старте (старое поведение).
     """
 
     async def wrapper(scope: Scope, receive: Receive, send: Send) -> None:
@@ -80,10 +93,14 @@ def install_auth(app: ASGIApp, is_protected: Callable[[str, str], bool]) -> ASGI
             path = scope.get("path", "")
             method = scope.get("method", "GET")
             if is_protected(path, method):
+                if token_provider is not None:
+                    server_token = token_provider()
+                else:
+                    server_token = getattr(app.state, "auth_token", None)
                 candidate = bearer_from_scope(scope)
                 if candidate is None and path.startswith("/media"):
                     candidate = query_token(scope)
-                if not timing_safe_equals(candidate, app.state.auth_token):
+                if not timing_safe_equals(candidate, server_token):
                     if scope["type"] == "websocket":
                         await send({"type": "websocket.close", "code": 1008})
                         return

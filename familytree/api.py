@@ -16,7 +16,7 @@ from fastapi import Request
 from fastapi.exceptions import RequestValidationError
 from starlette.staticfiles import StaticFiles
 
-from . import db, ui_settings
+from . import config, db, ui_settings
 from .config import DATA_DIR, FRONTEND_DIR, MEDIA_DIR
 from .models import (
     BioBlock,
@@ -172,13 +172,70 @@ def meta(request: Request) -> dict[str, Any]:
 
     ЕДИНСТВЕННЫЙ публичный /api-маршрут (auth-обёртка app.py пропускает его):
     фронт по нему узнаёт network-режим (баннер «сервер доступен по сети»)
-    и нужен ли токен (TokenGate). Флаги — из app.state (создаются в create_app
-    по факту резолва токена).
+    и нужен ли токен (TokenGate). auth_required — ЖИВОЙ статус провайдера
+    токена (env → файл на текущий момент): live-генерация ключа через
+    настройки сразу делает meta.auth_required=true, иначе TokenGate не
+    узнал бы о закрытии сервера до перезагрузки страницы.
     """
+    token, _ = request.app.state.token_provider.current()
     return {
         "network_mode": bool(request.app.state.network_mode),
-        "auth_required": bool(request.app.state.auth_required),
+        "auth_required": token is not None,
     }
+
+
+# ------------------------------------------------- ключ доступа (bearer-токен)
+
+def _token_status(request: Request) -> dict[str, Any]:
+    """Текущий статус ключа: значение, источник (env/file) и нужна ли auth."""
+    token, source = request.app.state.token_provider.current()
+    return {
+        "token": token,
+        "source": source,
+        "auth_required": token is not None,
+    }
+
+
+@router.get("/api/auth/token")
+def get_auth_token(request: Request) -> dict[str, Any]:
+    """Статус ключа доступа (блок «Ключ доступа» в настройках).
+
+    Закрыт как остальные /api/* при включённом auth — вызывающий уже
+    аутентифицирован; при auth-выключенном сервере (localhost без токена)
+    открыт. env-приоритет: задан FAMILYTREE_TOKEN → source='env', значение
+    ключа — то, что принимает сервер.
+    """
+    return _token_status(request)
+
+
+@router.post("/api/auth/token")
+def generate_auth_token() -> dict[str, str]:
+    """Генерация/ротация ключа доступа (live: действует сразу, без рестарта).
+
+    Новый токен (secrets.token_urlsafe(24)) записывается в <DATA_DIR>/token
+    (перетирание старого = ротация) и печатается в консоль в том же стиле,
+    что и network-автоген. Env FAMILYTREE_TOKEN приоритетнее файла — тогда
+    409: генерация бессмысленна, сервер принимает только env-токен.
+    """
+    if config.env_token():
+        raise ApiError(
+            409, "env FAMILYTREE_TOKEN в приоритете, файл игнорируется"
+        )
+    token = config.new_token()
+    config.write_token_file(token)
+    config.print_token_notice("ключ доступа сгенерирован через настройки.")
+    return {"token": token}
+
+
+@router.delete("/api/auth/token")
+def delete_auth_token(request: Request) -> dict[str, Any]:
+    """Удаление файла ключа: localhost снова открыт без трения (live).
+
+    Env-токен удалением файла не трогается (приоритет env) — статус вернётся
+    с source='env'. Возвращает новый статус ключа (как GET).
+    """
+    config.delete_token_file()
+    return _token_status(request)
 
 
 @router.get("/api/tree", response_model=TreeResponse)

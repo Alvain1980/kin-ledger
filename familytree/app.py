@@ -3,11 +3,15 @@
 Lifespan: создание схемы, авто-сид пустой БД, запуск MCP session manager
 (обязателен: смонтированный streamable-апп сам не получает lifespan).
 
-Security-слой (21.12.2026): единый bearer-токен на всё (env FAMILYTREE_TOKEN
-приоритетный; network-режим + пустой env → токен из <DATA_DIR>/token).
-ASGI-обёртка wrap_auth ставится снаружи FastAPI и отбрасывает запросы без
-валидного Authorization ДО роутинга — на /mcp порядок: auth (401) → гейт
-mcp_enabled (403). Публичны GET /api/meta и статика фронта.
+Security-слой (21.12.2026, дельта 22.12.2026): единый bearer-токен на всё
+(env FAMILYTREE_TOKEN приоритетный; иначе файл <DATA_DIR>/token). Presence
+токена = auth на всех поверхностях, включая localhost; актуальный токен
+определяется на каждый запрос (config.TokenProvider) — live-генерация/
+ротация/удаление ключа через /api/auth/token без рестарта. Network-автоген
+при старте сохранён. ASGI-обёртка wrap_auth ставится снаружи FastAPI и
+отбрасывает запросы без валидного Authorization ДО роутинга — на /mcp
+порядок: auth (401) → гейт mcp_enabled (403). Публичны GET /api/meta и
+статика фронта.
 """
 
 from __future__ import annotations
@@ -93,11 +97,14 @@ def create_app() -> FastAPI:
 
     app = FastAPI(title="FamilyTree API", version="0.1.0", lifespan=lifespan)
 
-    # Security-слой (21.12.2026): единый bearer-токен. env FAMILYTREE_TOKEN
-    # приоритетный; network-режим и пустой env → токен из <DATA_DIR>/token
-    # (генерация/переиспользование внутри resolve_token). localhost без env →
-    # None = auth выключен. Флаги в app.state читает wrap_auth и /api/meta.
+    # Security-слой (21.12.2026, дельта 22.12.2026): единый bearer-токен.
+    # TokenProvider определяет актуальный токен на каждый запрос (env → файл,
+    # кэш по mtime+size): live-генерация/ротация/удаление ключа через
+    # /api/auth/token действует сразу, без рестарта. auth_token — снимок на
+    # старте: network-автоген происходит здесь же, один раз (поведение не
+    # меняем); localhost-старт файл не читает (живой учёт файла — в провайдере).
     app.state.network_mode = config.network_mode
+    app.state.token_provider = config.TokenProvider()
     app.state.auth_token = config.resolve_token(network=config.network_mode)
     app.state.auth_required = app.state.auth_token is not None
 
@@ -118,12 +125,16 @@ def _make_protected_decider(app: FastAPI):
     index.html, ассеты) — публична: сам UI не секрет, доступ к данным
     закрывает auth.
 
-    auth_required читается из app.state в рантайме: True, когда задан
-    env-токен ЛИБО network-режим (токен генерируется при старте).
+    Нужен ли auth — ЖИВОЙ статус провайдера токена (дельта 22.12.2026):
+    env FAMILYTREE_TOKEN ЛИБО файл <DATA_DIR>/token на текущий момент.
+    Live-генерация ключа через настройки сразу закрывает сервер (в т.ч.
+    localhost), удаление — сразу открывает; stat файла кэшируется по
+    mtime+size (TokenProvider), так что per-request дёшево.
     """
 
     def decider(path: str, method: str) -> bool:
-        if not getattr(app.state, "auth_required", False):
+        token, _ = app.state.token_provider.current()
+        if token is None:
             return False
         if path == "/api/meta" and method == "GET":
             return False
@@ -143,14 +154,19 @@ def wrap_auth(app: FastAPI) -> FastAPI:
 
     Обёртка стоит ПОВЕРХ всего приложения: 401 вычисляется до роутинга
     и раньше гейта mcp_enabled (403) внутри _McpMount — порядок на /mcp
-    сохранён (auth сначала). app.state.auth_token задаётся в create_app.
+    сохранён (auth сначала). Актуальный токен сервера — на каждый запрос
+    из app.state.token_provider (env → файл; дельта 22.12.2026).
     """
     protected = _make_protected_decider(app)
 
     def is_protected(path: str, method: str) -> bool:
         return protected(path, method)
 
-    return auth.install_auth(app, is_protected)
+    def token_provider() -> str | None:
+        token, _ = app.state.token_provider.current()
+        return token
+
+    return auth.install_auth(app, is_protected, token_provider=token_provider)
 
 
 # ASGI-обёртка auth ставится СНАРУЖИ FastAPI: 401 отбрасывается до роутинга

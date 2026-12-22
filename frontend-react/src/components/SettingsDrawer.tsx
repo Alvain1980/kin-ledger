@@ -16,8 +16,11 @@
 // дефолт app.css и применение настройки не разъезжались.
 
 import { useEffect, useRef, useState } from 'react'
-import type { UiFontFamily, UiSettings } from '../api/types'
+import { authFetch, clearToken, setToken } from '../api/token'
+import type { AuthTokenStatus, UiFontFamily, UiSettings } from '../api/types'
 import { useLang, type Lang } from '../i18n'
+import ConfirmDialog from './ConfirmDialog'
+import { errMessage, showToast } from './Toasts'
 
 /** Стек --font-ui по ключу font_family (sans = дефолтный стек app.css). */
 export const FONT_STACKS: Record<UiFontFamily, string> = {
@@ -93,6 +96,92 @@ export default function SettingsDrawer({ open, settings, onPatch, onClose }: Set
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [open, onClose])
+
+  // ---------- Ключ доступа (блок «Интеграция», дельта 22.12.2026) ----------
+  // Статус тянется с GET /api/auth/token при открытии настроек. Генерация
+  // (POST) сохраняет токен в localStorage ДО любых последующих запросов —
+  // гонку «запрос ушёл до записи файла» закрывает ретрай в authFetch.
+  const [tokenStatus, setTokenStatus] = useState<AuthTokenStatus | null>(null)
+  const [tokenVisible, setTokenVisible] = useState(false)
+  const [tokenBusy, setTokenBusy] = useState(false)
+  const [confirmKind, setConfirmKind] = useState<'generate' | 'delete' | null>(null)
+
+  useEffect(() => {
+    if (!open) return
+    setTokenVisible(false)
+    setConfirmKind(null)
+    // Свежий статус при каждом открытии: ключ мог сгенерировать/удалить
+    // другой клиент (curl, MCP-агент) — UI не должен показывать устаревшее.
+    void (async () => {
+      try {
+        const res = await authFetch('/api/auth/token')
+        if (res.ok) setTokenStatus((await res.json()) as AuthTokenStatus)
+      } catch {
+        // сервер недоступен — оставляем последнее известное состояние
+      }
+    })()
+  }, [open])
+
+  async function copyText(text: string) {
+    try {
+      await navigator.clipboard.writeText(text)
+      showToast(t('settings.tokenCopied'))
+    } catch {
+      showToast(t('settings.tokenCopyFailed'), 'error')
+    }
+  }
+
+  async function doGenerate() {
+    setTokenBusy(true)
+    try {
+      const res = await authFetch('/api/auth/token', { method: 'POST' })
+      const body = (await res.json().catch(() => ({}))) as { token?: string; error?: string }
+      if (res.ok && body.token) {
+        // Сохраняем ДО любых последующих запросов (иначе следующий запрос
+        // уйдёт без нового ключа и словит 401 → TokenGate).
+        setToken(body.token)
+        setTokenStatus({ token: body.token, source: 'file', auth_required: true })
+        // После генерации ключ стартует ЗАМАСКИРОВАННЫМ (критерий приёмки:
+        // маска + «Показать») — от плеча-серфинга; кнопки «Скопировать»
+        // работают и в замаскированном виде, удобство не потеряно.
+        setTokenVisible(false)
+        showToast(t('settings.tokenGenerated'))
+      } else {
+        showToast(body.error ?? String(res.status), 'error')
+      }
+    } catch (err) {
+      showToast(errMessage(err), 'error')
+    } finally {
+      setTokenBusy(false)
+      setConfirmKind(null)
+    }
+  }
+
+  async function doDelete() {
+    setTokenBusy(true)
+    try {
+      const res = await authFetch('/api/auth/token', { method: 'DELETE' })
+      const body = (await res.json().catch(() => ({}))) as AuthTokenStatus & { error?: string }
+      if (res.ok) {
+        setTokenStatus(body)
+        if (body.token) {
+          // env FAMILYTREE_TOKEN приоритетнее файла: ключ остался (source='env')
+          setToken(body.token)
+        } else {
+          // файла нет и env пуст — сервер снова открыт, ключ не нужен
+          clearToken()
+        }
+        setTokenVisible(false)
+      } else {
+        showToast(body.error ?? String(res.status), 'error')
+      }
+    } catch (err) {
+      showToast(errMessage(err), 'error')
+    } finally {
+      setTokenBusy(false)
+      setConfirmKind(null)
+    }
+  }
 
   return (
     <aside
@@ -249,6 +338,99 @@ export default function SettingsDrawer({ open, settings, onPatch, onClose }: Set
             </span>
           </div>
           <p className="settings-hint">{t('settings.mcpHint')}</p>
+
+          {/* Блок «Ключ доступа» (дельта 22.12.2026): presence токена =
+              auth на всех поверхностях, включая localhost. Генерация и
+              удаление — через ConfirmDialog; токен маскируется, копируется
+              вместе с MCP-сниппетом для env-конфига MCP-клиента. */}
+          <div className="settings-token">
+            <div className="settings-row settings-row-head">
+              <span className="settings-label">{t('settings.tokenTitle')}</span>
+              {tokenStatus && (
+                <span className="settings-token-status">
+                  {tokenStatus.auth_required
+                    ? `${t('settings.tokenSet')} (${
+                        tokenStatus.source === 'env'
+                          ? t('settings.tokenSourceEnv')
+                          : t('settings.tokenSourceFile')
+                      })`
+                    : t('settings.tokenNone')}
+                </span>
+              )}
+            </div>
+
+            {tokenStatus?.auth_required && tokenStatus.token && (
+              <>
+                <div className="settings-token-value">
+                  <code className="settings-token-code">
+                    {tokenVisible ? tokenStatus.token : '•'.repeat(tokenStatus.token.length)}
+                  </code>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    aria-pressed={tokenVisible}
+                    onClick={() => setTokenVisible((v) => !v)}
+                  >
+                    {tokenVisible ? t('settings.tokenHide') : t('settings.tokenShow')}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => void copyText(tokenStatus.token as string)}
+                  >
+                    {t('settings.tokenCopy')}
+                  </button>
+                </div>
+
+                {/* MCP-сниппет: env-строка для конфига MCP-клиента
+                    (supervisor-прокси); /mcp также принимает Bearer-заголовок. */}
+                <div className="settings-token-mcp">
+                  <div className="settings-token-value">
+                    <code className="settings-token-code">
+                      {tokenVisible
+                        ? `FAMILYTREE_TOKEN=${tokenStatus.token}`
+                        : `FAMILYTREE_TOKEN=${'•'.repeat(tokenStatus.token.length)}`}
+                    </code>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() =>
+                        void copyText(`FAMILYTREE_TOKEN=${tokenStatus.token}`)
+                      }
+                    >
+                      {t('settings.tokenCopy')}
+                    </button>
+                  </div>
+                  <p className="settings-hint">{t('settings.tokenMcpHint')}</p>
+                </div>
+
+                <p className="settings-token-warn">{t('settings.tokenActiveWarn')}</p>
+              </>
+            )}
+
+            <div className="settings-token-actions">
+              <button
+                type="button"
+                className="btn btn-black btn-sm"
+                disabled={tokenBusy}
+                onClick={() => setConfirmKind('generate')}
+              >
+                {tokenStatus?.auth_required
+                  ? t('settings.tokenRegenerate')
+                  : t('settings.tokenGenerate')}
+              </button>
+              {tokenStatus?.auth_required && (
+                <button
+                  type="button"
+                  className="btn btn-outline btn-sm"
+                  disabled={tokenBusy}
+                  onClick={() => setConfirmKind('delete')}
+                >
+                  {t('settings.tokenDelete')}
+                </button>
+              )}
+            </div>
+          </div>
         </Section>
 
         <Section title={t('settings.about')}>
@@ -259,6 +441,35 @@ export default function SettingsDrawer({ open, settings, onPatch, onClose }: Set
           <p className="settings-hint">{t('settings.openSource')}</p>
         </Section>
       </div>
+
+      {/* Подтверждения опасных операций с ключом: генерация (auth включится
+          везде) и удаление (localhost снова открыт). Диалог — поверх
+          drawer'а (confirm-overlay z-index 70 > settings-drawer 40). */}
+      {confirmKind && (
+        <ConfirmDialog
+          label={
+            confirmKind === 'generate'
+              ? t('settings.tokenGenerateConfirmTitle')
+              : t('settings.tokenDeleteConfirmTitle')
+          }
+          text={
+            confirmKind === 'generate'
+              ? t('settings.tokenGenerateConfirmText')
+              : t('settings.tokenDeleteConfirmText')
+          }
+          confirmLabel={
+            confirmKind === 'generate'
+              ? t('settings.tokenGenerate')
+              : t('settings.tokenDelete')
+          }
+          danger={confirmKind === 'delete'}
+          busy={tokenBusy}
+          onConfirm={() => {
+            void (confirmKind === 'generate' ? doGenerate() : doDelete())
+          }}
+          onCancel={() => setConfirmKind(null)}
+        />
+      )}
     </aside>
   )
 }

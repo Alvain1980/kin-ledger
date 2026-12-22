@@ -2745,6 +2745,63 @@ button.feed-rel-chip:hover {
   line-height: 1.45;
 }
 
+/* ---------- Блок «Ключ доступа» в секции «Интеграция» (22.12.2026) ----------
+   Presence токена = auth на всех поверхностях. Тон — settings-стилям:
+   var(--well)/var(--line) подложки, monospace-код токена, amber-warn. */
+.settings-token {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 4px;
+  padding: 12px;
+  background: var(--well);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+}
+
+.settings-token-status {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.settings-token-value {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.settings-token-code {
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  padding: 6px 10px;
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  color: var(--ink);
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.settings-token-mcp {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.settings-token-warn {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--danger);
+}
+
+.settings-token-actions {
+  display: flex;
+  gap: 8px;
+}
+
 /* Сегмент-контрол (тема, шрифт, язык): паттерн .view-toggle топбара. */
 .settings-seg {
   display: inline-flex;

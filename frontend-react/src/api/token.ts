@@ -13,6 +13,10 @@
 //
 // Storage-safe: приватный режим / переполнение квоты не роняют UI — есть
 // memory-фолбэк на время сессии (те же паттерны, что viewPrefs/i18n).
+//
+// Генерация ключа через настройки (POST /api/auth/token, дельта 22.12.2026):
+// setToken(новый) вызывается ДО любых последующих запросов; authFetch
+// ретраит один раз 401-гонку (запрос ушёл до записи файла на сервере).
 
 const TOKEN_KEY = 'familytree:token'
 const UNAUTHORIZED_EVENT = 'familytree:unauthorized'
@@ -74,6 +78,13 @@ export function onUnauthorized(handler: () => void): () => void {
  * fetch с заголовком `Authorization: Bearer <token>` (если токен задан).
  * При 401: токен стирается и всплывает familytree:unauthorized — caller
  * обрабатывает ответ как обычно (App на событии покажет TokenGate).
+ *
+ * Гонка с генерацией ключа (SettingsDrawer, дельта 22.12.2026): запрос мог
+ * уйти ДО записи нового токена на сервере, а токен уже сохранён через
+ * setToken — если к моменту 401 в хранилище ДРУГОЙ токен, ретраим один раз
+ * с ним вместо familytree:unauthorized (иначе TokenGate мигнёт сразу после
+ * генерации). Токен не менялся (fresh === token) — ретрай бессмысленен:
+ * стираем и показываем гейт, как раньше.
  */
 export async function authFetch(
   input: string,
@@ -84,6 +95,17 @@ export async function authFetch(
   if (token) headers.set('Authorization', `Bearer ${token}`)
   const res = await fetch(input, { ...init, headers })
   if (res.status === 401) {
+    const fresh = getToken()
+    if (fresh && fresh !== token) {
+      const retryHeaders = new Headers(init.headers)
+      retryHeaders.set('Authorization', `Bearer ${fresh}`)
+      const retry = await fetch(input, { ...init, headers: retryHeaders })
+      if (retry.status === 401) {
+        clearToken()
+        dispatchUnauthorized()
+      }
+      return retry
+    }
     clearToken()
     dispatchUnauthorized()
   }

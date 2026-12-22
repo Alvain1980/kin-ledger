@@ -10,15 +10,21 @@ FAMILYTREE_PORT / FAMILYTREE_HOST / FAMILYTREE_TOKEN).
                             401 без заголовка / 200 с ним; /api/meta публичен;
   - network (HOST != 127.0.0.1) без env-токена → автоген <DATA_DIR>/token,
                             файл переиспользуется при повторном старте;
-  - порядок на /mcp: auth (401) РАНЬШЕ гейта mcp_enabled (403).
+  - порядок на /mcp: auth (401) РАНЬШЕ гейта mcp_enabled (403);
+  - localhost + файл токена (дельта 22.12.2026) → auth ВКЛЮЧЁН везде:
+    presence файла = аутентификация, даже на 127.0.0.1;
+  - REST /api/auth/token (GET/POST/DELETE, дельта 22.12.2026): live-генерация
+    и удаление ключа действуют СРАЗУ, без рестарта; env-приоритет → 409.
 """
 
 from __future__ import annotations
 
 import os
+import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -59,6 +65,9 @@ def _start_server(data_dir: Path, port: int, token: str | None = None,
         "FAMILYTREE_DATA_DIR": str(data_dir),
         "FAMILYTREE_PORT": str(port),
         "FAMILYTREE_HOST": host,
+        # русские печати сервера (run.py/автоген) должны попасть в лог
+        # как UTF-8, а не в кодировке Windows-консоли (cp866/cp1251)
+        "PYTHONIOENCODING": "utf-8",
     }
     if token is None:
         env.pop("FAMILYTREE_TOKEN", None)
@@ -309,3 +318,156 @@ def test_network_localhost_env_token_overrides_file(tmp_path):
         except subprocess.TimeoutExpired:
             proc.kill()
         log.close()
+
+
+# ------------------------------------------------- файл токена на localhost
+# Дельта 22.12.2026: presence токена (env ИЛИ файл) = auth на ВСЕХ
+# поверхностях, включая localhost. Файл, записанный до старта (например,
+# сгенерированный с более ранней версии/другого процесса), включает auth.
+
+def test_localhost_file_token_required():
+    """HOST=127.0.0.1, env пуст, файл токена уже есть → auth ВКЛЮЧЁН.
+
+    Файл пишем до старта (сценарий: ключ сгенерирован ранее — другим
+    процессом или более ранней версией; presence файла = auth везде).
+    """
+    token = "preexisting-file-token"
+    port = _free_port()
+    dir1 = Path(tempfile.mkdtemp(prefix="ft-file-token-"))
+    try:
+        (dir1 / "token").write_text(token, encoding="utf-8")
+        proc, log = _start_server(dir1, port, token=None, host=HOST)
+        base = f"http://{HOST}:{port}"
+        _wait_up(base, proc, log_path=log.name, log=log)
+
+        # без Bearer → 401 (auth включён presence-ем файла)
+        r = httpx.get(f"{base}/api/tree", timeout=5)
+        assert r.status_code == 401, r.text
+        assert r.json() == {"detail": "auth required"}
+
+        # с файловым токеном → 200
+        r = httpx.get(f"{base}/api/tree", headers=_bearer(token), timeout=5)
+        assert r.status_code == 200, r.text
+
+        # неверный токен → 401
+        r = httpx.get(f"{base}/api/tree", headers=_bearer("wrong"), timeout=5)
+        assert r.status_code == 401, r.text
+
+        # /api/meta публичен и сообщает auth_required=true
+        m = httpx.get(f"{base}/api/meta", timeout=5)
+        assert m.status_code == 200, m.text
+        assert m.json() == {"network_mode": False, "auth_required": True}
+
+        # GET /api/auth/token: source=file
+        g = httpx.get(f"{base}/api/auth/token", headers=_bearer(token), timeout=5)
+        assert g.status_code == 200, g.text
+        assert g.json() == {"token": token, "source": "file", "auth_required": True}
+
+        # статика фронта публична (UI не секрет)
+        root = httpx.get(f"{base}/", timeout=5)
+        assert root.status_code in (200, 404), root.text
+    finally:
+        try:
+            proc.terminate()
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        log.close()
+        shutil.rmtree(dir1, ignore_errors=True)
+
+
+# ------------------------------------------------- REST /api/auth/token (live)
+
+def test_auth_token_generate_delete_live(server_factory):
+    """GET/POST/DELETE /api/auth/token: live-переключение без рестарта.
+
+    localhost открыт → POST создаёт файл и печатает в консоль → следующий
+    запрос требует Bearer (401 без / 200 с) → POST повторно = ротация
+    (старый токен умирает) → DELETE убирает файл → localhost снова открыт.
+    """
+    base, data_dir = server_factory(name="token-live")
+    token_file = data_dir / "token"
+
+    # старт открыт: GET статуса — открыт, ключа нет
+    g = httpx.get(f"{base}/api/auth/token", timeout=5)
+    assert g.status_code == 200, g.text
+    assert g.json() == {"token": None, "source": None, "auth_required": False}
+    r = httpx.get(f"{base}/api/tree", timeout=5)
+    assert r.status_code == 200, r.text
+
+    # генерация: 200 + токен + файл + печать в консоль
+    p = httpx.post(f"{base}/api/auth/token", timeout=5)
+    assert p.status_code == 200, p.text
+    token = p.json()["token"]
+    assert isinstance(token, str) and len(token) >= 20
+    assert token_file.exists(), "файл токена не создан"
+    assert token_file.read_text(encoding="utf-8").strip() == token
+    log_text = (data_dir / "server.log").read_text(encoding="utf-8", errors="replace")
+    assert "[FamilyTree]" in log_text and "ключ доступа сгенерирован" in log_text, (
+        "печать ключа в консоль не найдена в логе"
+    )
+
+    # LIVE: следующий запрос уже требует Bearer
+    r = httpx.get(f"{base}/api/tree", timeout=5)
+    assert r.status_code == 401, r.text
+    r = httpx.get(f"{base}/api/tree", headers=_bearer(token), timeout=5)
+    assert r.status_code == 200, r.text
+    r = httpx.get(f"{base}/api/tree", headers=_bearer("stale"), timeout=5)
+    assert r.status_code == 401, r.text
+
+    # статус: source=file, auth_required=true
+    g = httpx.get(f"{base}/api/auth/token", headers=_bearer(token), timeout=5)
+    assert g.json() == {"token": token, "source": "file", "auth_required": True}
+
+    # ротация: новый токен, старый умирает
+    p2 = httpx.post(f"{base}/api/auth/token", headers=_bearer(token), timeout=5)
+    assert p2.status_code == 200, p2.text
+    token2 = p2.json()["token"]
+    assert token2 != token, "ротация вернула тот же токен"
+    r = httpx.get(f"{base}/api/tree", headers=_bearer(token), timeout=5)
+    assert r.status_code == 401, "старый токен пережил ротацию"
+    r = httpx.get(f"{base}/api/tree", headers=_bearer(token2), timeout=5)
+    assert r.status_code == 200, r.text
+
+    # удаление: файл исчезает, localhost снова открыт (live)
+    d = httpx.delete(f"{base}/api/auth/token", headers=_bearer(token2), timeout=5)
+    assert d.status_code == 200, d.text
+    assert d.json() == {"token": None, "source": None, "auth_required": False}
+    assert not token_file.exists(), "файл токена не удалён"
+    r = httpx.get(f"{base}/api/tree", timeout=5)
+    assert r.status_code == 200, "после удаления сервер не открылся"
+    g = httpx.get(f"{base}/api/auth/token", timeout=5)
+    assert g.json()["auth_required"] is False
+
+    # удаление без файла — не падает (идемпотентно), статус тот же
+    d2 = httpx.delete(f"{base}/api/auth/token", timeout=5)
+    assert d2.status_code == 200, d2.text
+
+
+def test_auth_token_env_priority_409(server_factory):
+    """Env FAMILYTREE_TOKEN задан → генерация ключа 409, файл игнорируется.
+
+    GET отдаёт env-токен (source=env); DELETE файл не трогает (env в силе).
+    """
+    env_token = "env-wins-for-token-409"
+    base, data_dir = server_factory(token=env_token, name="token-env")
+
+    g = httpx.get(f"{base}/api/auth/token", headers=_bearer(env_token), timeout=5)
+    assert g.status_code == 200, g.text
+    assert g.json() == {"token": env_token, "source": "env", "auth_required": True}
+
+    p = httpx.post(f"{base}/api/auth/token", headers=_bearer(env_token), timeout=5)
+    assert p.status_code == 409, p.text
+    assert "env FAMILYTREE_TOKEN" in p.json().get("error", ""), p.text
+    assert not (data_dir / "token").exists(), "env-приоритет не должен писать файл"
+
+    d = httpx.delete(f"{base}/api/auth/token", headers=_bearer(env_token), timeout=5)
+    assert d.status_code == 200, d.text
+    body = d.json()
+    assert body == {"token": env_token, "source": "env", "auth_required": True}, (
+        "env-токен не должен умирать от удаления файла"
+    )
+
+    # сервер по-прежнему принимает только env-токен
+    r = httpx.get(f"{base}/api/tree", headers=_bearer(env_token), timeout=5)
+    assert r.status_code == 200, r.text

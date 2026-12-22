@@ -322,6 +322,16 @@ export interface ServerMeta {
   auth_required: boolean
 }
 
+/** GET/DELETE /api/auth/token (дельта 22.12.2026): статус ключа доступа.
+ * source — приоритетный источник актуального токена ('env'/'file'/null).
+ * auth_required — ЖИВОЙ статус: presence токена (env или файл) включает
+ * auth на всех поверхностях, включая localhost. */
+export interface AuthTokenStatus {
+  token: string | null
+  source: 'env' | 'file' | null
+  auth_required: boolean
+}
+
 /** Все ошибки API — JSON {"error": "…"} (404/400/422). */
 export interface ApiErrorResponse {
   error: string
