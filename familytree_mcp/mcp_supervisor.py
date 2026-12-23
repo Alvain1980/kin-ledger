@@ -7,10 +7,12 @@
                вызовами — proxy-вызовы вернут подсказку запустить backend).
 
 Запуск: opencode (или любой MCP-клиент) спавнит `python mcp_supervisor.py`.
-Env: FAMILYTREE_HOST (деф. 127.0.0.1), FAMILYTREE_PORT (деф. 8770),
-     FAMILYTREE_PROJECT_DIR (деф. <корень репозитория FamilyTree>),
-     FAMILYTREE_TOKEN (bearer-токен; если задан — передаётся заголовком
+Env: KINLEDGER_HOST (деф. 127.0.0.1), KINLEDGER_PORT (деф. 8770),
+     KINLEDGER_PROJECT_DIR (деф. <корень репозитория FamilyTree>),
+     KINLEDGER_TOKEN (bearer-токен; если задан — передаётся заголовком
      Authorization в запросах к /api/health и /mcp, security-слой).
+     Legacy-алиасы FAMILYTREE_* (HOST/PORT/PROJECT_DIR/TOKEN) поддержаны —
+     приоритет у KINLEDGER_* (как в familytree/config.py).
 
 Сигнатуры proxy-инструментов один-в-один совпадают с familytree/mcp_server.py
 (имена параметров важны: прокси передаёт dict аргументов в call_tool).
@@ -45,20 +47,30 @@ from mcp.client.streamable_http import streamablehttp_client
 from mcp.server.fastmcp import FastMCP
 from mcp.types import TextContent
 
-HOST = os.environ.get("FAMILYTREE_HOST", "127.0.0.1")
-PORT = int(os.environ.get("FAMILYTREE_PORT", "8770"))
+def _env(name: str, default: str = "") -> str:
+    """Двухуровневый поиск env: KINLEDGER_<name> приоритетнее legacy-алиаса
+    FAMILYTREE_<name> (переименование 23.12.2026; тот же порядок, что в
+    familytree/config.py). Пустое значение = не задано."""
+    for prefix in ("KINLEDGER", "FAMILYTREE"):
+        value = os.environ.get(f"{prefix}_{name}")
+        if value:
+            return value
+    return default
+
+
+HOST = _env("HOST", "127.0.0.1")
+PORT = int(_env("PORT", "8770"))
 BASE_URL = f"http://{HOST}:{PORT}"
 PROJECT_DIR = Path(
-    os.environ.get(
-        "FAMILYTREE_PROJECT_DIR", str(Path(__file__).resolve().parent.parent)
-    )
+    _env("PROJECT_DIR", str(Path(__file__).resolve().parent.parent))
 )
 LOG_FILE = Path(os.environ.get("TEMP", "/tmp")) / "familytree_backend.log"
 
-# Security-слой (21.12.2026): при заданном FAMILYTREE_TOKEN бэкенд требует
-# Bearer-токен на /api/* и /mcp — прокси передаёт ТОТ ЖЕ токен заголовком.
-# Пустой → None: запросы без заголовка (auth выключен / localhost).
-TOKEN = os.environ.get("FAMILYTREE_TOKEN", "").strip()
+# Security-слой (21.12.2026): при заданном токене (KINLEDGER_TOKEN или
+# legacy FAMILYTREE_TOKEN) бэкенд требует Bearer-токен на /api/* и /mcp —
+# прокси передаёт ТОТ ЖЕ токен заголовком. Пустой → None: запросы без
+# заголовка (auth выключен / localhost).
+TOKEN = _env("TOKEN", "").strip()
 
 
 def _auth_headers() -> dict[str, str] | None:
@@ -237,7 +249,7 @@ def backend_start(wait_seconds: int = 15) -> str:
         return (
             f"Порт {PORT} занят процессом(ами) {pids}, но /api/health не "
             "отвечает. Вероятно, это чужой сервер — останови его вручную или "
-            "укажи другой FAMILYTREE_PORT."
+            "укажи другой KINLEDGER_PORT."
         )
     try:
         kwargs: dict[str, Any] = dict(

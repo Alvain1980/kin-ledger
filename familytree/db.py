@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import sqlite3
 import uuid
@@ -211,7 +212,12 @@ def _migrate_trees(conn: sqlite3.Connection) -> None:
             "INSERT INTO trees(id, name, created_at) VALUES(?, ?, ?)",
             (tree_id, family, now_iso()),
         )
-    conn.execute("UPDATE people SET tree_id = ?", (tree_id,))
+    # P1-4 (23.12.2026): WHERE tree_id IS NULL — трогаем ТОЛЬКО сирот. Без
+    # WHERE при наличии хотя бы одной сироты миграция переприсваивала tree_id
+    # ВСЕМ людям, тихо стирая привязку к их родным деревьям.
+    conn.execute(
+        "UPDATE people SET tree_id = ? WHERE tree_id IS NULL", (tree_id,)
+    )
     # Коммит: освободить write-лок, иначе PRAGMA wal_checkpoint в
     # _migrate_families/_migrate_bio_blocks упадёт с «database table is locked»
     # (открытая транзакция UPDATE сирот держит лок при wal_checkpoint TRUNCATE).
@@ -554,6 +560,9 @@ def delete_person_row(conn: sqlite3.Connection, pid: str) -> bool:
     conn.execute(
         "DELETE FROM families WHERE person_a = ? OR person_b = ?", (pid, pid)
     )
+    # media/bio_blocks/parent_child — каскадом по FK. Файлы медиа на диске не
+    # трогаем здесь: вызывающий собирает пути через collect_media_source_paths
+    # ДО удаления и удаляет файлы после коммита (delete_media_files) — P2-10.
     cur = conn.execute("DELETE FROM people WHERE id = ?", (pid,))
     return cur.rowcount > 0
 
@@ -573,6 +582,52 @@ def remove_parent_child(conn: sqlite3.Connection, parent_id: str, child_id: str)
         (parent_id, child_id),
     )
     return cur.rowcount > 0
+
+
+def _collect_descendants(conn: sqlite3.Connection, pid: str) -> set[str]:
+    """Все потомки pid (дети, внуки, …) в графе родитель→ребёнок.
+
+    Обход с множеством посещённых: завершается даже если в графе уже есть цикл.
+    """
+    result: set[str] = set()
+    stack = [pid]
+    while stack:
+        for child in children_of(conn, stack.pop()):
+            if child["id"] not in result:
+                result.add(child["id"])
+                stack.append(child["id"])
+    return result
+
+
+def validate_parent_child(
+    conn: sqlite3.Connection, parent_id: str, child_id: str
+) -> Optional[str]:
+    """Валидация ребра parent_child (P1-5, 23.12.2026): общий валидатор для
+    REST add_parent/create_person и MCP add_relationship/add_person. До фикса
+    эти проверки (self-loop, цикл, cross-tree) были только в REST — MCP
+    создавал такие рёбра молча.
+
+    Возвращает сообщение об ошибке или None (ребро допустимо). Existence
+    проверяется вне (вызывающий уже отклонил unknown id); сообщения — как в
+    замороженном контракте (API_CONTRACT.md).
+    """
+    parent = get_person_row(conn, parent_id)
+    child = get_person_row(conn, child_id)
+    if parent is None or child is None:
+        return f"unknown person id: {parent_id if parent is None else child_id}"
+    if parent_id == child_id:
+        return "cannot be own parent"
+    # Cross-tree: родитель и ребёнок должны быть в одном дереве.
+    if parent.get("tree_id") != child.get("tree_id"):
+        return (
+            f"cross-tree link not allowed: parent tree "
+            f"{parent.get('tree_id')} != child tree {child.get('tree_id')}"
+        )
+    # Цикл: родитель не должен быть потомком ребёнка — иначе ребро
+    # замкнёт петлю в графе (ребёнок станет предком собственного родителя).
+    if parent_id in _collect_descendants(conn, child_id):
+        return "cycle detected: parent is a descendant"
+    return None
 
 
 def add_family(
@@ -781,7 +836,8 @@ def create_bio_block(
         "VALUES(?, ?, ?, ?, ?, ?, ?)",
         (block_id, person_id, category, ord, text, ts, ts),
     )
-    conn.commit()
+    # P2-8: внутреннего commit нет — граница транзакции одна, на уровне
+    # use-case/API (get_db коммитит/откатывает всю операцию целиком).
     return get_bio_block(conn, block_id)  # type: ignore[return-value]
 
 
@@ -810,13 +866,13 @@ def update_bio_block(
     params.append(now_iso())
     params.append(block_id)
     conn.execute(f"UPDATE bio_blocks SET {', '.join(sets)} WHERE id = ?", params)
-    conn.commit()
+    # P2-8: внутреннего commit нет — граница транзакции на уровне use-case/API.
     return get_bio_block(conn, block_id)
 
 
 def delete_bio_block(conn: sqlite3.Connection, block_id: str) -> bool:
     cur = conn.execute("DELETE FROM bio_blocks WHERE id = ?", (block_id,))
-    conn.commit()
+    # P2-8: внутреннего commit нет — граница транзакции на уровне use-case/API.
     return cur.rowcount > 0
 
 
@@ -851,6 +907,64 @@ def list_media_for_person(conn: sqlite3.Connection, person_id: str) -> list[dict
         "SELECT * FROM media WHERE person_id = ? ORDER BY created_at, id", (person_id,)
     ).fetchall()
     return [dict(r) for r in rows]
+
+
+def collect_media_source_paths(conn: sqlite3.Connection, person_ids: list[str]) -> list[str]:
+    """source_path'и медиа-строк заданных людей (локальные файлы — под MEDIA_DIR).
+
+    P2-10: вызывается ДО удаления записей (после удаления человек не
+    находится); удаление файлов с диска — после коммита транзакции, см.
+    delete_media_files. Пустой source_path (внешние URL из add_media_link)
+    отбрасывается. Дедуплицируется: если файл ссылаются несколько записей,
+    он попадёт в список один раз.
+    """
+    if not person_ids:
+        return []
+    qmarks = ",".join("?" * len(person_ids))
+    rows = conn.execute(
+        f"SELECT DISTINCT source_path FROM media "
+        f"WHERE person_id IN ({qmarks}) AND source_path != ''",
+        tuple(person_ids),
+    ).fetchall()
+    return [r["source_path"] for r in rows]
+
+
+def media_file_for_source_path(rel_path: str) -> Optional[Path]:
+    """Разрешает media.source_path (относительно data/) в файл внутри media/.
+
+    P2-10/P2-11: строгий resolved-контур — резолвим от DATA_DIR (source_path
+    хранится относительно data/) и требуем, чтобы кандидат лежал СТРОГО внутри
+    MEDIA_DIR (сам корень отклоняется); symlink, ведущий наружу, отклоняется
+    тоже — resolve() раскрывает его до проверки. None — если вне media/.
+    """
+    try:
+        data_root = DATA_DIR.resolve()
+        candidate = (data_root / rel_path).resolve()
+        media_root = MEDIA_DIR.resolve()
+        if candidate == media_root or media_root not in candidate.parents:
+            return None
+        return candidate
+    except (OSError, ValueError):
+        return None
+
+
+def delete_media_files(source_paths: list[str]) -> None:
+    """Удаляет локальные медиа-файлы с диска (P2-10).
+
+    Строгий контур через media_file_for_source_path: при подменённом в БД
+    source_path (например "token" или "../../token") удаление НЕ выйдет за
+    пределы MEDIA_DIR. Ошибки удаления глотает: сиротский файл не должен ронять
+    удаление сущности.
+    """
+    for rel in source_paths:
+        candidate = media_file_for_source_path(rel)
+        if candidate is None:
+            continue
+        try:
+            if candidate.is_file():
+                candidate.unlink()
+        except OSError:
+            continue
 
 
 def delete_media_row(conn: sqlite3.Connection, mid: str) -> Optional[dict[str, Any]]:

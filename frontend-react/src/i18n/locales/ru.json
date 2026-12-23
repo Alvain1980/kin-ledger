@@ -26,6 +26,9 @@
 
   "auth.title": "Доступ к серверу",
   "auth.hint": "Введите ключ доступа (bearer-токен) «Родового».",
+  "auth.hint.network": "Ключ доступа можно получить у владельца сервера.",
+  "auth.hint.file": "Ключ лежит в файле %APPDATA%\\KinLedger\\token — откройте его Блокнотом и скопируйте всю строку.",
+  "auth.hint.env": "Ключ задан переменной окружения KINLEDGER_TOKEN — используйте его значение.",
   "auth.placeholder": "Ключ доступа",
   "auth.submit": "Войти",
   "auth.invalid": "Неверный ключ доступа. Попробуйте ещё раз.",
@@ -67,7 +70,7 @@
   "settings.tokenGenerateConfirmTitle": "Сгенерировать ключ?",
   "settings.tokenGenerateConfirmText": "Аутентификация включится на всех поверхностях, включая localhost: UI, REST, MCP и медиа начнут требовать Bearer-ключ. Старый ключ (если был) перестанет работать.",
   "settings.tokenDeleteConfirmTitle": "Удалить ключ?",
-  "settings.tokenDeleteConfirmText": "Файл ключа будет удалён с диска. На localhost аутентификация выключится — сервер снова открыт без ввода ключа. Env-ключ FAMILYTREE_TOKEN удалением файла не трогается.",
+  "settings.tokenDeleteConfirmText": "Файл ключа будет удалён с диска. На localhost аутентификация выключится — сервер снова открыт без ввода ключа. Env-ключ KINLEDGER_TOKEN удалением файла не трогается.",
   "settings.about": "О проекте",
   "settings.appName": "Родовое",
   "settings.tagline": "семейное древо под контролем",

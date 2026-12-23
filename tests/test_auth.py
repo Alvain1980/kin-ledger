@@ -1,12 +1,12 @@
 """Матрица auth-доступа (security-слой, 21.12.2026).
 
 Паттерн — как в test_settings_toggle.py: изолированный DATA_DIR, свободный
-порт, run.py-подпроцесс с окружением теста (env FAMILYTREE_DATA_DIR /
-FAMILYTREE_PORT / FAMILYTREE_HOST / FAMILYTREE_TOKEN).
+порт, run.py-подпроцесс с окружением теста (env KINLEDGER_DATA_DIR /
+KINLEDGER_PORT / KINLEDGER_HOST / KINLEDGER_TOKEN).
 
 Матрица:
   - localhost без токена  → всё открыто (auth выключен), /api/meta публичен;
-  - env FAMILYTREE_TOKEN  → /api/* и /mcp требуют Authorization: Bearer;
+  - env KINLEDGER_TOKEN  → /api/* и /mcp требуют Authorization: Bearer;
                             401 без заголовка / 200 с ним; /api/meta публичен;
   - network (HOST != 127.0.0.1) без env-токена → автоген <DATA_DIR>/token,
                             файл переиспользуется при повторном старте;
@@ -14,7 +14,12 @@ FAMILYTREE_PORT / FAMILYTREE_HOST / FAMILYTREE_TOKEN).
   - localhost + файл токена (дельта 22.12.2026) → auth ВКЛЮЧЁН везде:
     presence файла = аутентификация, даже на 127.0.0.1;
   - REST /api/auth/token (GET/POST/DELETE, дельта 22.12.2026): live-генерация
-    и удаление ключа действуют СРАЗУ, без рестарта; env-приоритет → 409.
+    и удаление ключа действуют СРАЗУ, без рестарта; env-приоритет → 409;
+  - network-режим: удаление ключа ЗАПРЕЩЕНО (DELETE → 409, P0-2 23.12.2026) —
+    файл сохраняется, auth остаётся включён; ротация доступна в обоих режимах.
+  - /api/meta token_source (W10): 'env'/'file'/None — источник актуального
+    токена для хинта TokenGate; значение токена публичным маршрутом НЕ
+    раскрывается.
 """
 
 from __future__ import annotations
@@ -62,17 +67,20 @@ def _start_server(data_dir: Path, port: int, token: str | None = None,
     """Поднять run.py в изолированном DATA_DIR; вернуть (процесс, лог-файл)."""
     env = {
         **os.environ,
-        "FAMILYTREE_DATA_DIR": str(data_dir),
-        "FAMILYTREE_PORT": str(port),
-        "FAMILYTREE_HOST": host,
+        "KINLEDGER_DATA_DIR": str(data_dir),
+        "KINLEDGER_PORT": str(port),
+        "KINLEDGER_HOST": host,
         # русские печати сервера (run.py/автоген) должны попасть в лог
         # как UTF-8, а не в кодировке Windows-консоли (cp866/cp1251)
         "PYTHONIOENCODING": "utf-8",
     }
     if token is None:
+        # оба имени (новое + legacy-алиас): иначе хост-окружение разработчика
+        # протечёт в «сервер без токена» через fallback config
+        env.pop("KINLEDGER_TOKEN", None)
         env.pop("FAMILYTREE_TOKEN", None)
     else:
-        env["FAMILYTREE_TOKEN"] = token
+        env["KINLEDGER_TOKEN"] = token
     log_path = data_dir / "server.log"
     log = open(log_path, "w", encoding="utf-8")
     proc = subprocess.Popen(
@@ -140,7 +148,7 @@ def _bearer(token: str) -> dict[str, str]:
 # ------------------------------------------------- localhost без токена
 
 def test_localhost_no_token_open(server_factory):
-    """Базовый сценарий: HOST=127.0.0.1, FAMILYTREE_TOKEN пуст → auth ВЫКЛЮЧЕН."""
+    """Базовый сценарий: HOST=127.0.0.1, KINLEDGER_TOKEN пуст → auth ВЫКЛЮЧЕН."""
     base, data_dir = server_factory()
 
     # /api/* открыты без заголовка
@@ -149,10 +157,14 @@ def test_localhost_no_token_open(server_factory):
     r = httpx.get(f"{base}/api/ui/settings", timeout=5)
     assert r.status_code == 200, r.text
 
-    # /api/meta публичен: network выключен, auth не нужен
+    # /api/meta публичен: network выключен, auth не нужен, источника токена нет
     m = httpx.get(f"{base}/api/meta", timeout=5)
     assert m.status_code == 200, m.text
-    assert m.json() == {"network_mode": False, "auth_required": False}
+    assert m.json() == {
+        "network_mode": False,
+        "auth_required": False,
+        "token_source": None,
+    }
 
     # файл токена НЕ создавался (localhost без env → файл игнорируется)
     assert not (data_dir / "token").exists()
@@ -181,10 +193,14 @@ def test_env_token_required_on_api_and_mcp(server_factory):
     r = httpx.get(f"{base}/api/tree", headers=_bearer("wrong"), timeout=5)
     assert r.status_code == 401, r.text
 
-    # /api/meta публичен даже при включённом auth
+    # /api/meta публичен даже при включённом auth (источник — env)
     m = httpx.get(f"{base}/api/meta", timeout=5)
     assert m.status_code == 200, m.text
-    assert m.json() == {"network_mode": False, "auth_required": True}
+    assert m.json() == {
+        "network_mode": False,
+        "auth_required": True,
+        "token_source": "env",
+    }
 
     # /mcp без заголовка → 401 (auth раньше гейта mcp_enabled)
     p = httpx.post(f"{base}/mcp", json=_INITIALIZE_BODY,
@@ -245,10 +261,14 @@ def test_network_autogen_token_file(server_factory):
                    headers=_MCP_HEADERS, timeout=5)
     assert r.status_code == 401, r.text
 
-    # /api/meta публичен: network_mode=true, auth_required=true
+    # /api/meta публичен: network_mode=true, auth_required=true, источник — файл
     m = httpx.get(f"{base}/api/meta", timeout=5)
     assert m.status_code == 200, m.text
-    assert m.json() == {"network_mode": True, "auth_required": True}
+    assert m.json() == {
+        "network_mode": True,
+        "auth_required": True,
+        "token_source": "file",
+    }
 
     # статика фронта публична (index.html отдаётся без токена)
     root = httpx.get(f"{base}/", timeout=5)
@@ -353,10 +373,14 @@ def test_localhost_file_token_required():
         r = httpx.get(f"{base}/api/tree", headers=_bearer("wrong"), timeout=5)
         assert r.status_code == 401, r.text
 
-        # /api/meta публичен и сообщает auth_required=true
+        # /api/meta публичен и сообщает auth_required=true, источник — файл
         m = httpx.get(f"{base}/api/meta", timeout=5)
         assert m.status_code == 200, m.text
-        assert m.json() == {"network_mode": False, "auth_required": True}
+        assert m.json() == {
+            "network_mode": False,
+            "auth_required": True,
+            "token_source": "file",
+        }
 
         # GET /api/auth/token: source=file
         g = httpx.get(f"{base}/api/auth/token", headers=_bearer(token), timeout=5)
@@ -374,6 +398,56 @@ def test_localhost_file_token_required():
             proc.kill()
         log.close()
         shutil.rmtree(dir1, ignore_errors=True)
+
+
+# ------------------------------------------------- /api/meta token_source (W10)
+
+def test_api_meta_token_source(server_factory):
+    """W10: /api/meta сообщает источник актуального токена для хинта TokenGate.
+
+    Три кейса: env (KINLEDGER_TOKEN задан) → 'env'; сервер без токена →
+    None; файл ключа (live-генерация через настройки) → 'file'. Маршрут
+    публичный — ЗНАЧЕНИЕ токена раскрывать ЗАПРЕЩЕНО: проверяем, что в
+    ответе нет ни ключа 'token', ни самого значения токена.
+    """
+    # env-токен задан → source='env'
+    env_token = "meta-source-env-token"
+    base_env, _ = server_factory(token=env_token, name="meta-env")
+    m = httpx.get(f"{base_env}/api/meta", timeout=5)
+    assert m.status_code == 200, m.text
+    assert m.json() == {
+        "network_mode": False,
+        "auth_required": True,
+        "token_source": "env",
+    }
+    body = m.json()
+    assert "token" not in body, "публичный /api/meta не должен раскрывать значение токена"
+    assert env_token not in m.text, "значение env-токена просочилось в /api/meta"
+
+    # сервер без токена (localhost, env пуст) → source=None
+    base_none, _ = server_factory(name="meta-none")
+    m = httpx.get(f"{base_none}/api/meta", timeout=5)
+    assert m.status_code == 200, m.text
+    assert m.json() == {
+        "network_mode": False,
+        "auth_required": False,
+        "token_source": None,
+    }
+
+    # файл ключа (live-генерация через настройки) → source='file'
+    base_file, data_dir = server_factory(name="meta-file")
+    p = httpx.post(f"{base_file}/api/auth/token", timeout=5)
+    assert p.status_code == 200, p.text
+    file_token = p.json()["token"]
+    assert (data_dir / "token").exists(), "файл ключа не создан"
+    m = httpx.get(f"{base_file}/api/meta", timeout=5)
+    assert m.status_code == 200, m.text
+    assert m.json() == {
+        "network_mode": False,
+        "auth_required": True,
+        "token_source": "file",
+    }
+    assert file_token not in m.text, "значение файлового токена просочилось в /api/meta"
 
 
 # ------------------------------------------------- REST /api/auth/token (live)
@@ -445,7 +519,7 @@ def test_auth_token_generate_delete_live(server_factory):
 
 
 def test_auth_token_env_priority_409(server_factory):
-    """Env FAMILYTREE_TOKEN задан → генерация ключа 409, файл игнорируется.
+    """Env KINLEDGER_TOKEN задан → генерация ключа 409, файл игнорируется.
 
     GET отдаёт env-токен (source=env); DELETE файл не трогает (env в силе).
     """
@@ -458,7 +532,7 @@ def test_auth_token_env_priority_409(server_factory):
 
     p = httpx.post(f"{base}/api/auth/token", headers=_bearer(env_token), timeout=5)
     assert p.status_code == 409, p.text
-    assert "env FAMILYTREE_TOKEN" in p.json().get("error", ""), p.text
+    assert "env KINLEDGER_TOKEN" in p.json().get("error", ""), p.text
     assert not (data_dir / "token").exists(), "env-приоритет не должен писать файл"
 
     d = httpx.delete(f"{base}/api/auth/token", headers=_bearer(env_token), timeout=5)
@@ -470,4 +544,46 @@ def test_auth_token_env_priority_409(server_factory):
 
     # сервер по-прежнему принимает только env-токен
     r = httpx.get(f"{base}/api/tree", headers=_bearer(env_token), timeout=5)
+    assert r.status_code == 200, r.text
+
+
+# ------------------------------------------------- network-режим: удаление ключа запрещено
+
+def test_network_delete_token_forbidden_409(server_factory):
+    """Network-режим: DELETE ключа → 409, файл сохранён, auth по-прежнему включён.
+
+    P0-2 (23.12.2026): presence файла ключа включает auth на всех поверхностях,
+    поэтому его удаление в network-режиме открывало LAN-сервер одним кликом из
+    UI настроек. Инвариант: DELETE → 409 (только ротация); открытый режим через
+    Web UI/REST недостижим. Ротация (POST) в сетевом режиме доступна и фиксом
+    не тронута: новый токен принимает запросы, старый — уже нет.
+    """
+    base, data_dir = server_factory(host="0.0.0.0", name="token-net-del")
+    token_file = data_dir / "token"
+    token = token_file.read_text(encoding="utf-8").strip()
+    assert token, "network-автоген не создал файл ключа"
+
+    # DELETE → 409, файл НЕ удалён и значение не изменилось
+    d = httpx.delete(f"{base}/api/auth/token", headers=_bearer(token), timeout=5)
+    assert d.status_code == 409, d.text
+    assert "ротацию" in d.json().get("error", ""), d.text
+    assert token_file.exists(), "файл ключа удалён в сетевом режиме (P0-2!)"
+    assert token_file.read_text(encoding="utf-8").strip() == token
+
+    # auth по-прежнему включён: без Bearer → 401, с Bearer → 200
+    r = httpx.get(f"{base}/api/tree", timeout=5)
+    assert r.status_code == 401, r.text
+    assert r.json() == {"detail": "auth required"}
+    r = httpx.get(f"{base}/api/tree", headers=_bearer(token), timeout=5)
+    assert r.status_code == 200, r.text
+
+    # ротация в сетевом режиме доступна: старый токен умирает, новый принимает
+    p = httpx.post(f"{base}/api/auth/token", headers=_bearer(token), timeout=5)
+    assert p.status_code == 200, p.text
+    token2 = p.json()["token"]
+    assert token2 and token2 != token
+    assert token_file.read_text(encoding="utf-8").strip() == token2
+    r = httpx.get(f"{base}/api/tree", headers=_bearer(token), timeout=5)
+    assert r.status_code == 401, r.text
+    r = httpx.get(f"{base}/api/tree", headers=_bearer(token2), timeout=5)
     assert r.status_code == 200, r.text

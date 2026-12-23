@@ -14,7 +14,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import ValidationError
 
 from . import db, ui_settings
-from .config import DATA_DIR, MEDIA_DIR
+from .config import MEDIA_DIR
 
 INSTRUCTIONS = """
 FamilyTree («Родовое») — семейное генеалогическое дерево.
@@ -242,6 +242,14 @@ def build_mcp() -> FastMCP:
             )
             if bio:
                 db.create_bio_block(conn, person["id"], bio, "legacy", 0)
+            # P1-5: общий валидатор рёбер (паритет с REST create_person): все
+            # пары проверяются ДО записи первого ребра; при отказе человек
+            # удаляется из транзакции — снаружи «ничего не создано».
+            for pid in dict.fromkeys(parent_ids):
+                err = db.validate_parent_child(conn, pid, person["id"])
+                if err:
+                    db.delete_person_row(conn, person["id"])
+                    return _json({"error": err})
             created_links = []
             for pid in dict.fromkeys(parent_ids):
                 db.add_parent_child(conn, pid, person["id"])
@@ -301,13 +309,18 @@ def build_mcp() -> FastMCP:
 
     @mcp.tool()
     def delete_person(id: str) -> str:
-        """Удалить человека (связи и медиа-строки — каскадом; файлы на диске остаются)."""
+        """Удалить человека (связи и медиа-строки — каскадом; медиа-файлы
+        удаляются с диска — P2-10)."""
         with db.get_db() as conn:
             person = db.get_person_row(conn, id) or db.find_person_by_name(conn, id)
             if person is None:
                 return _json({"error": f"person not found: {id}"})
             real_id, name = person["id"], person["name"]
+            # P2-10: пути медиа собираем ДО удаления записи (после удаления
+            # человек не находится); файлы удаляем после коммита транзакции.
+            media_paths = db.collect_media_source_paths(conn, [real_id])
             db.delete_person_row(conn, real_id)
+        db.delete_media_files(media_paths)
         return _json({"ok": True, "deleted_id": real_id, "name": name})
 
     @mcp.tool()
@@ -380,6 +393,12 @@ def build_mcp() -> FastMCP:
                 return _json({"error": "both persons must exist (id or exact name)"})
             a_id, b_id = pa["id"], pb["id"]
             if type == "parent_child":
+                # P1-5: общий валидатор ребра — паритет с REST add_parent
+                # (self-loop, cross-tree, цикл). До этого MCP создавал
+                # такие рёбра молча.
+                err = db.validate_parent_child(conn, a_id, b_id)
+                if err:
+                    return _json({"error": err})
                 db.add_parent_child(conn, a_id, b_id)
                 return _json({"ok": True, "type": "parent_child",
                               "parent_id": a_id, "child_id": b_id})
@@ -537,6 +556,11 @@ def build_mcp() -> FastMCP:
         person_id — UUID или точное имя; media_id — UUID медиа (из list_media).
         Локальный файл удаляется из data/media/; внешний URL (http) на диске не
         трогается — удаляется только строка в БД.
+
+        Файл удаляется строгим резолвером db.media_file_for_source_path и ПОСЛЕ
+        коммита удаления строки (паритет с REST delete_media, P2-10/P2-11):
+        подменённый в БД source_path вне media/ (например "token") файл не
+        задевает — резолвер требует строгого вхождения в MEDIA_DIR.
         """
         with db.get_db() as conn:
             person = _resolve(conn, person_id)
@@ -549,13 +573,13 @@ def build_mcp() -> FastMCP:
                 return _json({"error": f"media {media_id} не принадлежит человеку {person['id']}"})
             db.delete_media_row(conn, media_id)
             source_path = row.get("source_path")
-            if source_path:  # локальный файл — удаляем с диска; внешний URL не трогаем
-                f = _safe_media_file(source_path)
-                if f is not None and f.is_file():
-                    try:
-                        f.unlink()
-                    except OSError:
-                        pass
+        if source_path:  # локальный файл — удаляем с диска; внешний URL не трогаем
+            f = db.media_file_for_source_path(source_path)
+            if f is not None and f.is_file():
+                try:
+                    f.unlink()
+                except OSError:
+                    pass
         return _json({"ok": True, "deleted_id": media_id})
 
     @mcp.tool()
@@ -713,15 +737,3 @@ def _store_bytes(person_id: str, data: bytes, original_name: str) -> tuple[str, 
     (target_dir / stored).write_bytes(data)
     rel = f"media/{person_id}/{stored}"
     return rel, f"/{rel}"
-
-
-def _safe_media_file(rel_path: str) -> Optional[Path]:
-    """Разрешает путь под DATA_DIR (защита от traversal); None — если вне data/."""
-    try:
-        candidate = (DATA_DIR / rel_path).resolve()
-        data_root = DATA_DIR.resolve()
-        if candidate == data_root or data_root not in candidate.parents:
-            return None
-        return candidate
-    except (OSError, ValueError):
-        return None

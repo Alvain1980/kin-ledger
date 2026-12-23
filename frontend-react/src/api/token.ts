@@ -1,7 +1,8 @@
 // Единый bearer-токен «Родового» (security-слой, 21.12.2026).
 //
 // ОДИН токен на всё: Web UI (этот модуль), REST /api/* и MCP /mcp.
-// Источник: env FAMILYTREE_TOKEN на бэкенде либо автоген <DATA_DIR>/token
+// Источник: env KINLEDGER_TOKEN (legacy FAMILYTREE_TOKEN) на бэкенде либо
+// автоген <DATA_DIR>/token
 // в network-режиме (familytree/config.py::resolve_token); пользователь
 // копирует его из консоли/файла.
 //

@@ -30,9 +30,9 @@ COPY --from=frontend /build/dist ./frontend-react/dist
 # Каталог данных (монтируется из volume familytree-data)
 RUN mkdir -p /data && chown -R appuser:appuser /data /app
 
-ENV FAMILYTREE_HOST=0.0.0.0 \
-    FAMILYTREE_PORT=8770 \
-    FAMILYTREE_DATA_DIR=/data \
+ENV KINLEDGER_HOST=0.0.0.0 \
+    KINLEDGER_PORT=8770 \
+    KINLEDGER_DATA_DIR=/data \
     PYTHONUNBUFFERED=1
 
 USER appuser

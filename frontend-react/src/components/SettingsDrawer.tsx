@@ -165,7 +165,7 @@ export default function SettingsDrawer({ open, settings, onPatch, onClose }: Set
       if (res.ok) {
         setTokenStatus(body)
         if (body.token) {
-          // env FAMILYTREE_TOKEN приоритетнее файла: ключ остался (source='env')
+          // env KINLEDGER_TOKEN приоритетнее файла: ключ остался (source='env')
           setToken(body.token)
         } else {
           // файла нет и env пуст — сервер снова открыт, ключ не нужен
@@ -390,14 +390,14 @@ export default function SettingsDrawer({ open, settings, onPatch, onClose }: Set
                   <div className="settings-token-value">
                     <code className="settings-token-code">
                       {tokenVisible
-                        ? `FAMILYTREE_TOKEN=${tokenStatus.token}`
-                        : `FAMILYTREE_TOKEN=${'•'.repeat(tokenStatus.token.length)}`}
+                        ? `KINLEDGER_TOKEN=${tokenStatus.token}`
+                        : `KINLEDGER_TOKEN=${'•'.repeat(tokenStatus.token.length)}`}
                     </code>
                     <button
                       type="button"
                       className="btn btn-ghost btn-sm"
                       onClick={() =>
-                        void copyText(`FAMILYTREE_TOKEN=${tokenStatus.token}`)
+                        void copyText(`KINLEDGER_TOKEN=${tokenStatus.token}`)
                       }
                     >
                       {t('settings.tokenCopy')}

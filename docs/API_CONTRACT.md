@@ -1,7 +1,9 @@
 # FamilyTree («Родовое») — API CONTRACT
 
 > **Единый источник истины** по REST API.
-> Стек: Python 3.14 + FastAPI + SQLite (метаданные). Порт **8770** (env `FAMILYTREE_PORT`), host `127.0.0.1`.
+> Стек: Python 3.14 + FastAPI + SQLite (метаданные). Порт **8770** (env `KINLEDGER_PORT`, legacy `FAMILYTREE_PORT`), host `127.0.0.1`.
+>
+> **Имя env-переменных (23.12.2026):** приоритет — `KINLEDGER_*`; старые имена `FAMILYTREE_*` (DATA_DIR/PORT/HOST/TOKEN/PROJECT_DIR) поддержаны как legacy-алиасы с тем же поведением. В таблице ниже имя `FAMILYTREE_TOKEN` означает «env-токен» (новое имя — `KINLEDGER_TOKEN`).
 
 ## Объекты
 
@@ -129,6 +131,9 @@ Body (JSON):
   существовать, иначе **400** `{"error": "unknown person id: …"}` и человек **НЕ создаётся**
   (связки создаются в той же транзакции, что и человек).
 - Дубликаты id в списках игнорируются.
+- **Пересечение `parent_ids`/`child_ids` (P1-5, 23.12.2026):** один и тот же id в обоих
+  списках → **400** `{"error": "person id in both parent_ids and child_ids: …"}` и человек
+  НЕ создаётся (встречные рёбра — цикл в графе).
 - `tree_id` — дерево, в которое попадает человек; по умолчанию **первое** дерево.
   Неизвестный `tree_id` → **400**. Связывать людей из разных деревьев нельзя: если
   `parent_ids`/`child_ids`/`spouse_id` указывают на людей из другого дерева —
@@ -152,6 +157,8 @@ Body — произвольный набор полей Person (`name`, `role`, 
   `name` — legacy-режим (name как есть, поля из парсера). Явный `null` в
   ФИО-полях → `""` (очистка поля; прецедент `photo_alt`). `name` вместе с любым
   ФИО-полем → **422** (взаимоисключающие).
+- Явный `null` в `name`/`role`/`years` → **422** (P1-3, 23.12.2026): NULL в
+  этих колонках ломал сериализацию `GET /api/tree`; отсутствие поля — не null (no-op).
 - `bio` DEPRECATED (15.12.2026): если у человека есть блоки → **400**
   `{"error": "bio is deprecated: use bio block endpoints"}`; если блоков нет —
   создаётся один блок category=`legacy`.
@@ -175,6 +182,10 @@ Body (JSON):
   - `parent_id == child_id` → **400** `{"error": "cannot be own parent"}`;
   - **цикл**: `parent_id` является потомком `child_id` (обход графа родитель→ребёнок
     вниз от `child_id` через детей) → **400** `{"error": "cycle detected: parent is a descendant"}`.
+  - **cross-tree**: родитель и ребёнок в разных деревьях → **400** `{"error": "cross-tree link not allowed: …"}`.
+  - Все проверки — общий валидатор `db.validate_parent_child`; **паритет (P1-5,
+    23.12.2026):** MCP `add_relationship(type='parent_child')` выполняет те же
+    проверки (до этого MCP создавал self-loop/циклы/cross-tree рёбра молча).
 - Если ребро `parent_child(parent_id, child_id)` уже есть — идемпотентный no-op,
   ответ `{"ok": true}`.
 - Иначе ребро создаётся; ответ `{"ok": true, "parent_id": "…", "child_id": "…"}`.
@@ -552,7 +563,7 @@ Authorization: Bearer <token>
 
 - **`GET /api/auth/token`** — статус ключа: `{"token": string|null, "source": "env"|"file"|null, "auth_required": bool}`. Закрыт как остальные `/api/*` при включённом auth (вызывающий уже аутентифицирован); при auth-выключенном сервере открыт.
 - **`POST /api/auth/token`** — генерация/ротация: `secrets.token_urlsafe(24)` → запись в `<DATA_DIR>/token` → печать в консоль в стиле автогена. Действует live, без рестарта. При заданном env `FAMILYTREE_TOKEN` — **409** (env в приоритете, файл игнорируется).
-- **`DELETE /api/auth/token`** — удаление файла ключа; env-токен не трогается (статус вернётся с `source: "env"` и значением env-ключа). Возвращает новый статус (форма GET). Ни env, ни файла — сервер снова открыт.
+- **`DELETE /api/auth/token`** — удаление файла ключа; env-токен не трогается (статус вернётся с `source: "env"` и значением env-ключа). Возвращает новый статус (форма GET). **В сетевом режиме — 409** («Удаление ключа запрещено в сетевом режиме; используйте ротацию»): инвариант P0-2 (23.12.2026) — открытый режим через Web UI/REST в network-режиме недостижим, только ротация. В localhost-режиме — как прежде: ни env, ни файла — сервер снова открыт.
 
 POST/DELETE защищены тем же auth: при presence токена требуют Bearer, при auth-выключенном
 (localhost без токена) открыты — достучаться может только локальный процесс.

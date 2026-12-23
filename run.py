@@ -22,7 +22,7 @@ if __name__ == "__main__":
     else:
         print(
             "[Kin Ledger] Сеть: сервер только на localhost; "
-            "для LAN задай FAMILYTREE_HOST=0.0.0.0.",
+            "для LAN задай KINLEDGER_HOST=0.0.0.0.",
             flush=True,
         )
     uvicorn.run("familytree.app:app", host=HOST, port=PORT)

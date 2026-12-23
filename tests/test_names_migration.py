@@ -9,6 +9,8 @@
   из парсера, name как есть.
 - Поиск: подстрочный запрос матчит по ФИО-полям (регистронезависимо).
 - Паритет REST/MCP: POST/PATCH people, add_person/update_person/tree_overview.
+- P1-3 (23.12.2026): явный null в name/role/years PATCH → 422 до записи
+  (NULL ломал сериализацию GET /api/tree); gender/photo — легальный null.
 
 Прод-БД (data/familytree.db) не трогается: всё на временной БД (фикстура temp_db
 из conftest). REST-часть — in-process TestClient (паттерн test_families_rest.py),
@@ -514,6 +516,74 @@ def test_rest_patch_explicit_null_normalized(rest_env, field, expected_name):
     assert p["name"] == expected_name
 
 
+# ---------------------------------------------------------------------------
+# P1-3 (23.12.2026): явный null в name/role/years → 422 до записи
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("field", ["name", "role", "years"])
+def test_rest_patch_explicit_null_rejected_422(rest_env, field):
+    """Явный null в name/role/years → 422, запись не мутируется.
+
+    P1-3: NULL в этих колонках уходил в SQL и ломал сериализацию всего
+    GET /api/tree (500 на всём дереве). Отказ происходит до открытия
+    транзакции — запись остаётся прежней.
+    """
+    r = rest_env.post("/api/people", json={"name": "Анна Смирнова"})
+    assert r.status_code == 201
+    pid = r.json()["id"]
+    tree = rest_env.get("/api/tree").json()
+    before = next(
+        p for p in tree["people"] + tree.get("isolated", []) if p["id"] == pid
+    )
+
+    r = rest_env.patch(f"/api/people/{pid}", json={field: None})
+    assert r.status_code == 422, r.text
+    assert "error" in r.json()
+
+    # Регрессия исходного 500: дерево сериализуется, запись не изменилась.
+    r = rest_env.get("/api/tree")
+    assert r.status_code == 200, r.text
+    after = next(
+        p for p in r.json()["people"] + r.json().get("isolated", [])
+        if p["id"] == pid
+    )
+    assert after == before
+
+
+def test_rest_patch_legal_null_gender_photo(rest_env):
+    """gender/photo принимают null легально: поведение как прежде (P1-3 не трогает)."""
+    r = rest_env.post("/api/people", json={"name": "Глеб", "gender": "m"})
+    assert r.status_code == 201
+    pid = r.json()["id"]
+    r = rest_env.patch(f"/api/people/{pid}", json={"gender": None})
+    assert r.status_code == 200, r.text
+    assert r.json()["gender"] is None
+    r = rest_env.patch(f"/api/people/{pid}", json={"photo": None})
+    assert r.status_code == 200, r.text
+    assert r.json()["photo"] is None
+
+
+def test_rest_patch_photo_alt_null_normalized(rest_env):
+    """photo_alt: null → '' (существующая нормализация; не 422, P1-3 её не трогает)."""
+    r = rest_env.post("/api/people", json={"name": "Зоя", "photo_alt": "подпись"})
+    assert r.status_code == 201
+    pid = r.json()["id"]
+    r = rest_env.patch(f"/api/people/{pid}", json={"photo_alt": None})
+    assert r.status_code == 200, r.text
+    assert r.json()["photo_alt"] == ""
+
+
+def test_rest_patch_empty_body_noop(rest_env):
+    """Нет полей → no-op, не 422 (отсутствие поля ≠ null, P1-3)."""
+    r = rest_env.post("/api/people", json={"name": "Пётр", "role": "инженер"})
+    assert r.status_code == 201
+    pid = r.json()["id"]
+    r = rest_env.patch(f"/api/people/{pid}", json={})
+    assert r.status_code == 200, r.text
+    p = r.json()
+    assert p["name"] == "Пётр" and p["role"] == "инженер"
+
+
 def test_rest_post_mixed_name_and_fields_422(rest_env):
     """name + ФИО-поля в одном POST → 422 (взаимоисключающие поля;
     решение фикс-раунда 20.12.2026)."""
@@ -567,8 +637,8 @@ def mcp_env(temp_db, monkeypatch):
         db.create_person_row(conn, name="Анна", tree_id=tree["id"])
 
     port = _free_port()
-    monkeypatch.setenv("FAMILYTREE_DATA_DIR", str(db.DATA_DIR))
-    monkeypatch.setenv("FAMILYTREE_PORT", str(port))
+    monkeypatch.setenv("KINLEDGER_DATA_DIR", str(db.DATA_DIR))
+    monkeypatch.setenv("KINLEDGER_PORT", str(port))
     log_path = db.DATA_DIR / "server.log"
     log = open(log_path, "w", encoding="utf-8")
     proc = subprocess.Popen(

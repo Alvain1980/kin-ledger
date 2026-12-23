@@ -1,16 +1,18 @@
 """Пути и настройки FamilyTree.
 
 Все данные живут под PROJECT_ROOT/data/: БД (метаданные) и медиа-файлы.
-Порт по умолчанию 8770, override — env FAMILYTREE_PORT.
-Каталог данных можно переопределить env FAMILYTREE_DATA_DIR (используется
-smoke-тестом для изоляции; по умолчанию — <project>/data).
+Порт по умолчанию 8770, override — env KINLEDGER_PORT (legacy-алиас
+FAMILYTREE_PORT). Каталог данных можно переопределить env KINLEDGER_DATA_DIR
+(legacy-алиас FAMILYTREE_DATA_DIR; используется smoke-тестом для изоляции;
+по умолчанию — <project>/data).
 
-Сетевой доступ (дельта 21.12.2026): HOST — env FAMILYTREE_HOST, дефолт
-127.0.0.1. Хост вне (127.0.0.1, localhost, ::1) = network-режим: для
+Сетевой доступ (дельта 21.12.2026): HOST — env KINLEDGER_HOST (legacy
+FAMILYTREE_HOST), дефолт 127.0.0.1. Хост вне (127.0.0.1, localhost, ::1) = network-режим: для
 сетевых запросов требуется bearer-токен (см. familytree/auth.py).
 
-Живой токен (дельта 22.12.2026): presence токена (env FAMILYTREE_TOKEN
-или файл <DATA_DIR>/token) включает auth на ВСЕХ поверхностях, включая
+Живой токен (дельта 22.12.2026): presence токена (env KINLEDGER_TOKEN /
+legacy FAMILYTREE_TOKEN или файл <DATA_DIR>/token) включает auth на ВСЕХ
+поверхностях, включая
 localhost. TokenProvider определяет актуальный токен на каждый запрос
 (env → файл, кэш по mtime+size) — генерация/ротация/удаление ключа через
 настройки (REST /api/auth/token) действует сразу, без рестарта.
@@ -23,21 +25,36 @@ from pathlib import Path
 
 PROJECT_ROOT: Path = Path(__file__).resolve().parent.parent
 
-DATA_DIR: Path = Path(
-    os.environ.get("FAMILYTREE_DATA_DIR", PROJECT_ROOT / "data")
-).resolve()
+
+def _env(name: str, default: str = "") -> str:
+    """Двухуровневый поиск env-переменной (переименование 23.12.2026).
+
+    KINLEDGER_<name> приоритетнее legacy-алиаса FAMILYTREE_<name>: публичный
+    релиз v0.1.0 зафиксировал старые имена в Dockerfile/compose/README, поэтому
+    FAMILYTREE_* остаётся поддержанным алиасом. Пустое значение = не задано
+    (переход к следующему уровню); оба пусты → default.
+    """
+    for prefix in ("KINLEDGER", "FAMILYTREE"):
+        value = os.environ.get(f"{prefix}_{name}")
+        if value:
+            return value
+    return default
+
+
+DATA_DIR: Path = Path(_env("DATA_DIR", str(PROJECT_ROOT / "data"))).resolve()
 
 MEDIA_DIR: Path = DATA_DIR / "media"
 DB_PATH: Path = DATA_DIR / "familytree.db"
 TOKEN_FILE: Path = DATA_DIR / "token"
 FRONTEND_DIR: Path = PROJECT_ROOT / "frontend-react" / "dist"
 
-# Хост binds: env FAMILYTREE_HOST, дефолт — локальный (семейное приложение).
-HOST: str = os.environ.get("FAMILYTREE_HOST", "127.0.0.1")
-PORT: int = int(os.environ.get("FAMILYTREE_PORT", "8770"))
+# Хост binds: env KINLEDGER_HOST (legacy FAMILYTREE_HOST), дефолт —
+# локальный (семейное приложение).
+HOST: str = _env("HOST", "127.0.0.1")
+PORT: int = int(_env("PORT", "8770"))
 
 # Сетевой режим: binds-адрес не локальный. auth_required — авторизация
-# включена в рантайме: задан env FAMILYTREE_TOKEN ЛИБО сеть (тогда токен
+# включена в рантайме: задан env-токен ЛИБО сеть (тогда токен
 # генерируется при старте; см. auth.resolve_token).
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
 network_mode: bool = HOST not in LOCAL_HOSTS
@@ -55,9 +72,13 @@ def _token_file_reuse() -> str | None:
 
 
 def env_token() -> str | None:
-    """Env FAMILYTREE_TOKEN, если задан (непустой после strip); иначе None."""
-    value = os.environ.get("FAMILYTREE_TOKEN", "").strip()
-    return value or None
+    """Env KINLEDGER_TOKEN (или legacy FAMILYTREE_TOKEN), если задан
+    (непустой после strip); иначе None."""
+    for prefix in ("KINLEDGER", "FAMILYTREE"):
+        value = os.environ.get(f"{prefix}_TOKEN", "").strip()
+        if value:
+            return value
+    return None
 
 
 def new_token() -> str:
@@ -101,7 +122,8 @@ def print_token_notice(reason: str) -> None:
 class TokenProvider:
     """Актуальный bearer-токен на каждый запрос (живой auth, 22.12.2026).
 
-    resolve(): env FAMILYTREE_TOKEN приоритетнее → иначе файл
+    resolve(): env KINLEDGER_TOKEN (legacy FAMILYTREE_TOKEN) приоритетнее
+    → иначе файл
     <DATA_DIR>/token (есть → используется; нет/пустой → None = auth выключен).
     Кэш по (mtime_ns, size): файл перечитывается только при изменении,
     иначе stat на каждый запрос (дешевле чтения; SQLite уже per-request).
@@ -145,8 +167,8 @@ class TokenProvider:
 def resolve_token(*, network: bool) -> str | None:
     """Резолв единого bearer-токена по правилам владельца (21.12.2026).
 
-    - env FAMILYTREE_TOKEN приоритетный: задан (непустой) → используется как
-      есть, файл не читается и не пишется;
+    - env KINLEDGER_TOKEN (legacy FAMILYTREE_TOKEN) приоритетный: задан
+      (непустой) → используется как есть, файл не читается и не пишется;
     - network и env пуст → файл <DATA_DIR>/token: есть → переиспользуем; нет
       → secrets.token_urlsafe(24), запись в файл и печать в консоль с
       предупреждением;

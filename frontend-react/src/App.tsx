@@ -33,6 +33,7 @@ import DataScreen from './screens/DataScreen'
 import { useLang } from './i18n'
 import { defaultStorage, loadView, saveView, type ViewMode } from './viewPrefs'
 import { authFetch, getToken, onUnauthorized, setToken } from './api/token'
+import { getDesktopToken } from './desktop'
 
 // Дефолты = бэкенд (UiSettings в familytree/models.py, контракт cd26535);
 // fallback, если /api/ui/settings недоступен (приложение не должно падать
@@ -115,8 +116,21 @@ export default function App() {
         // Сервер требует токен, а в браузере его нет → экран ввода ключа
         // (не тратим запрос на /api/tree, который вернул бы 401).
         if (serverMeta?.auth_required && !getToken()) {
-          setState({ status: 'unauthorized', invalid: false })
-          return
+          // Автологин desktop-окна (W10, 24.12.2026): у pywebview-окна
+          // ОТДЕЛЬНЫЙ localStorage (профиль storage_path в DATA_DIR,
+          // exe_launcher.py), токен из браузера сюда не доезжает. Спрашиваем
+          // актуальный токен у ланчера через js_api (desktop.ts: окно →
+          // _DesktopJsApi.get_token). Токен получен → setToken и продолжаем
+          // загрузку (проверка выше уже ложна → /api/tree с Authorization);
+          // None/ошибка/таймаут (браузер, нет js_api) → TokenGate как раньше.
+          const desktopToken = await getDesktopToken()
+          if (cancelled) return
+          if (desktopToken) {
+            setToken(desktopToken)
+          } else {
+            setState({ status: 'unauthorized', invalid: false })
+            return
+          }
         }
         const [settings, treeRes] = await Promise.all([
           loadSettings(),
@@ -307,9 +321,10 @@ export default function App() {
   )
 
   // Security-слой (21.12.2026): сервер требует ключ, а в браузере его нет
-  // (или ключ неверный) — полноэкранный ввод вместо UI.
+  // (или ключ неверный) — полноэкранный ввод вместо UI. meta (W10) — для
+  // сценарного хинта TokenGate (network/file/env).
   if (state.status === 'unauthorized') {
-    return <TokenGate onSubmit={handleTokenSubmit} invalid={state.invalid} />
+    return <TokenGate onSubmit={handleTokenSubmit} invalid={state.invalid} meta={meta} />
   }
 
   if (state.status === 'loading') {

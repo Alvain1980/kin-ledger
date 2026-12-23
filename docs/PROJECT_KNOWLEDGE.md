@@ -43,7 +43,7 @@
 | Тесты | `tests/` (бэкенд pytest + smoke), `frontend-react/tests/` (юнит), `frontend-react/tests/qa/` и `tests/qa/` (QA-гейты) | см. §5 |
 
 **Фиксированный стек**:
-Python 3.14, FastAPI + uvicorn, SQLite, FastMCP, порт **8770** (override `FAMILYTREE_PORT`),
+Python 3.14, FastAPI + uvicorn, SQLite, FastMCP, порт **8770** (override `KINLEDGER_PORT`, legacy `FAMILYTREE_PORT`),
 host `127.0.0.1`. Медиа — только файлы на диске, в БД — пути/URL (никаких blob'ов, никакого Postgres).
 
 ### 1.2. Как связаны
@@ -311,7 +311,7 @@ const ELK_CONFIG = { nodePlacementStrategy: 'LINEAR_SEGMENTS', considerModelOrde
 | 12 | **Атрибуция детей семьи — два места править вместе** | Чистая функция `familyKinOf(tree, unionId)` (`mermaidGraph.ts` L339–361) и рёбра узел→ребёнок в `buildMermaid` используют ОДНО правило атрибуции (решение 18.12): ребёнок принадлежит семье, только если ОБА партнёра пары входят в parent set ребёнка (`parentSet.has(a) && parentSet.has(b)`); дети с одним родителем из пары — вне круга. Инвариант: состав детей буквально совпадает с рёбрами union→ребёнок. При изменении атрибуции править **оба места**. Регрессия — T15 в `tests/mermaidGraph_test.mjs` (сравнивает как множества: порядок parent_child и рёбер может расходиться). | `mermaidGraph.ts` L330–361; `mermaidGraph_test.mjs` T15 |
 | 13 | **Клик по узлу семьи (коммит `4e48ce4`, 20.12)** | Интерактив — DOM-слушатель в `decorate()` по `[data-ft-union]`, НЕ click-директивы mermaid (текст графа покрыт счётчиками wave1). Union-узел получает nid `U${i}`, i — индекс в массиве `families`. Подсветка: супруги `ftKinSpouse`, дети `ftKinChild`, рёбра spouse↔union и union↔child `ftEdgeKin`, сам узел — якорь `ftCurrent`. Повторный клик снимает выделение; клик после drag-жеста не считается (`suppressClickRef`, `MermaidGraph.tsx` L147/L238). Состояние выбора сбрасывается при смене дерева по **`tree_id`** (не по объекту tree — иначе теряется на reloadTree после мутации внутри дерева, L650–657). A11y: семья выбирается только мышью (mouse-toggle, без Tab/Escape) — by-design по спеке владельца; drawer для семьи не открывается. | `MermaidGraph.tsx` L233–235, L422, L510–648, L650–657; `mermaidGraph.ts` L204 |
 | 14 | **Специфичность CSS состояний union-узла** | Любое динамическое состояние union-узла требует правила `.mermaid-wrap .node.ftUnion.<state> rect` специфичности (0,4,1): базовое `.mermaid-wrap .node.ftUnion rect` (0,3,1, `app.css` L464) стоит ПОСЛЕ общих правил состояний (`ftCurrent` L416, `ftKin*` L432–452) при той же специфичности (0,3,1) — каскад иначе не даёт состоянию проявиться. Правило `.ftUnion.ftCurrent rect` (L482, якорь выбранной семьи) добавлено фикс-раундом №2; `.ftUnion.ftKin rect` — L472. | `styles/app.css` L416, L464–485 |
-| 15 | **Security-слой: где живёт проверка (21.12.2026)** | Единый bearer-токен (env `FAMILYTREE_TOKEN` приоритетен; network-режим + пустой env → автоген в `<DATA_DIR>/token`, переиспользуется; localhost без env → auth выключен). Проверка — `familytree/auth.py`: ASGI-обёртка `wrap_auth` (app.py) стоит СНАРУЖИ FastAPI, 401 вычисляется до роутинга и раньше гейта `mcp_enabled` (403) в `_McpMount` — порядок на /mcp: auth → mcp_gate. **Публичны:** `GET /api/meta` (`{"network_mode", "auth_required"}`) и статика фронта. **Закрыты:** `/api/*`, `/mcp`, `/media/*`; для медиа токен также через `?token=` (`<img>`/`<iframe>` не несут headers). Фронт: токен в localStorage `familytree:token`, все запросы через `authFetch` (api/token.ts), 401 → TokenGate; `resolveMediaUrl` добавляет `?token=`. | `familytree/auth.py`, `app.py` (`wrap_auth`, `_make_protected_decider`); `tests/test_auth.py`; `frontend-react/src/api/token.ts` |
+| 15 | **Security-слой: где живёт проверка (21.12.2026)** | Единый bearer-токен (env `KINLEDGER_TOKEN` приоритетен; network-режим + пустой env → автоген в `<DATA_DIR>/token`, переиспользуется; localhost без env → auth выключен). Проверка — `familytree/auth.py`: ASGI-обёртка `wrap_auth` (app.py) стоит СНАРУЖИ FastAPI, 401 вычисляется до роутинга и раньше гейта `mcp_enabled` (403) в `_McpMount` — порядок на /mcp: auth → mcp_gate. **Публичны:** `GET /api/meta` (`{"network_mode", "auth_required"}`) и статика фронта. **Закрыты:** `/api/*`, `/mcp`, `/media/*`; для медиа токен также через `?token=` (`<img>`/`<iframe>` не несут headers). Фронт: токен в localStorage `familytree:token`, все запросы через `authFetch` (api/token.ts), 401 → TokenGate; `resolveMediaUrl` добавляет `?token=`. | `familytree/auth.py`, `app.py` (`wrap_auth`, `_make_protected_decider`); `tests/test_auth.py`; `frontend-react/src/api/token.ts` |
 
 ---
 
@@ -354,7 +354,7 @@ note-only legacy-имя «(урожд. X)» без тела: парсер сох
 ### 5.2. Smoke-тест бэкенда
 
 `tests/smoke_test.py` — REST-контракт + MCP round-trip (headless, без браузера). Поднимает сервер на
-`127.0.0.1:8791` с изолированным временным data-каталогом (`FAMILYTREE_DATA_DIR`).
+`127.0.0.1:8791` с изолированным временным data-каталогом (`KINLEDGER_DATA_DIR`).
 
 ```bash
 python tests/smoke_test.py

@@ -4,7 +4,7 @@ Lifespan: создание схемы, авто-сид пустой БД, зап
 (обязателен: смонтированный streamable-апп сам не получает lifespan).
 
 Security-слой (21.12.2026, дельта 22.12.2026): единый bearer-токен на всё
-(env FAMILYTREE_TOKEN приоритетный; иначе файл <DATA_DIR>/token). Presence
+(env KINLEDGER_TOKEN приоритетный; иначе файл <DATA_DIR>/token). Presence
 токена = auth на всех поверхностях, включая localhost; актуальный токен
 определяется на каждый запрос (config.TokenProvider) — live-генерация/
 ротация/удаление ключа через /api/auth/token без рестарта. Network-автоген
@@ -98,7 +98,7 @@ def create_app() -> FastAPI:
         async with mcp.session_manager.run():
             yield
 
-    app = FastAPI(title="FamilyTree API", version="0.1.0", lifespan=lifespan)
+    app = FastAPI(title="FamilyTree API", version="0.2.0", lifespan=lifespan)
 
     # Security-слой (21.12.2026, дельта 22.12.2026): единый bearer-токен.
     # TokenProvider определяет актуальный токен на каждый запрос (env → файл,
@@ -129,10 +129,13 @@ def _make_protected_decider(app: FastAPI):
     закрывает auth.
 
     Нужен ли auth — ЖИВОЙ статус провайдера токена (дельта 22.12.2026):
-    env FAMILYTREE_TOKEN ЛИБО файл <DATA_DIR>/token на текущий момент.
+    env KINLEDGER_TOKEN ЛИБО файл <DATA_DIR>/token на текущий момент.
     Live-генерация ключа через настройки сразу закрывает сервер (в т.ч.
-    localhost), удаление — сразу открывает; stat файла кэшируется по
-    mtime+size (TokenProvider), так что per-request дёшево.
+    localhost); stat файла кэшируется по mtime+size (TokenProvider), так
+    что per-request дёшево. Удаление ключа (P0-2, 23.12.2026): в сетевом
+    режиме запрещено (DELETE → 409) — открытый режим через UI/REST
+    недостижим, только ротация; в localhost-режиме удаление работает как
+    прежде (нет файла → auth выключен).
     """
 
     def decider(path: str, method: str) -> bool:

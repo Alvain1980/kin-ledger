@@ -1,40 +1,54 @@
-# Kin Ledger — «Родовое»
+# Kin Ledger
 
 **a family tree under your control** — a local-first family tree app.
 
 Русский → [README.ru.md](README.ru.md)
-
-Kin Ledger keeps your family history on your own machine: a FastAPI + SQLite
-backend, a React interface that renders the tree as a mermaid graph, and an
-MCP endpoint so an AI agent can read and edit the tree through dialogue.
-No cloud, no telemetry — one process, one database, your data stays with you.
 
 ![Kin Ledger — demo family graph in dark theme](docs/img/graph-demo.png)
 
 *The demo family in the dark theme. Top bar: «Ивановы — Кузнецовы · 13 people ·
 4 generations · 6 unions» (the seeded demo data uses Russian names).*
 
-## Features
+Kin Ledger keeps your family history on your own machine: a FastAPI + SQLite
+backend, a React interface that renders the tree as a mermaid graph, and an
+MCP endpoint so an AI agent can read and edit the tree through dialogue.
+No cloud, no telemetry — one process, one database, your data stays with you.
 
-- **Graph** — mermaid rendering with a generations layout, pan/zoom, anchor on
-  the current person, family and relationship highlighting, and path search
-  between two people.
-- **Data** — feeds of people and families/unions; each person has a biography
-  of categorized blocks, relatives, and a media archive (photos, video,
-  document scans) with rotation and fullscreen viewing.
-- **Themes and settings** — dark (Night, the default) and light (Day) themes,
-  font choice, font size, node (circle) size and background texture — all in
-  the settings drawer: Appearance / Language / Integration / About.
-- **Two languages out of the box** — Russian by default, English included;
-  new languages are plain resource files (see [Adding a language](#adding-a-language)).
-- **AI integration** — an MCP server on `/mcp` (streamable HTTP) with 23 tools
-  for the whole tree; a settings toggle turns it off (then the server answers 403).
-- **No cloud** — your data: a single SQLite database (WAL), a single process,
-  zero telemetry.
+- **Family tree graph** — generations layout, pan/zoom, path search between people.
+- **Data & media archive** — people, families, biographies, photos, video and documents.
+- **Themes & two languages** — dark/light themes, Russian and English.
+- **AI via MCP** — connect an AI agent (Model Context Protocol) to read and edit
+  the tree through dialogue; a settings toggle turns it on (off by default).
 
 ## Quick start
 
-### Docker — one command
+Three ways to run Kin Ledger — from the easiest to the most involved.
+
+### ① Windows EXE — the easiest way
+
+Download **KinLedger.exe** (~28 MB) from the
+[v0.1.0 release page](https://github.com/Alvain1980/kin-ledger/releases/tag/v0.1.0)
+and double-click it. The server starts and your browser opens automatically at
+**http://localhost:8888**.
+
+On the first run a synthetic demo family — the Ivanovs and the Kuznetsovs — is
+seeded automatically. Your data is stored in `%APPDATA%\KinLedger`. To stop the
+server, close its console window.
+
+> **If Windows shows a warning.** SmartScreen is Windows' built-in protection
+> against programs it doesn't recognize. Kin Ledger is a small independent
+> project, and its EXE is not signed with a paid certificate — so the system
+> simply says "I don't know this program". That is not a virus detection and
+> nothing is broken; the warning appears only on the first launch of the
+> downloaded file.
+>
+> To continue: click **See more** → **Run anyway**, and the program starts as
+> usual. You can also check the code yourself: the project is fully open under
+> the MIT license at [github.com/Alvain1980/kin-ledger](https://github.com/Alvain1980/kin-ledger),
+> and the app works completely locally — no cloud, no telemetry, your family
+> data never leaves your machine.
+
+### ② Docker — one command
 
 Only Docker is required (compose v2). From the repository root:
 
@@ -53,7 +67,7 @@ container recreation (`docker compose down` → `docker compose up -d`). To
 remove all data entirely: `docker compose down -v`. If port 8770 is busy,
 change the mapping in `docker-compose.yml` (e.g. `"8771:8770"`).
 
-### Locally
+### ③ From source
 
 Requirements: **Python 3.14** and **Node.js ≥ 22** with npm.
 
@@ -81,11 +95,29 @@ generations (the graph shows 13 of them — one isolated person has no edges).
 Every name, date and biography is fictional. There is nothing to seed
 manually; to re-seed later: `python -m familytree.seed --reset`.
 
+## Features
+
+- **Graph** — mermaid rendering with a generations layout, pan/zoom, anchor on
+  the current person, family and relationship highlighting, and path search
+  between two people.
+- **Data** — feeds of people and families/unions; each person has a biography
+  of categorized blocks, relatives, and a media archive (photos, video,
+  document scans) with rotation and fullscreen viewing.
+- **Themes and settings** — dark (Night, the default) and light (Day) themes,
+  font choice, font size, node (circle) size and background texture — all in
+  the settings drawer: Appearance / Language / Integration / About.
+- **Two languages out of the box** — Russian by default, English included;
+  new languages are plain resource files (see [Adding a language](#adding-a-language)).
+- **AI integration** — an MCP server on `/mcp` (streamable HTTP) with 23 tools
+  for the whole tree; a settings toggle turns it off (then the server answers 403).
+- **No cloud** — your data: a single SQLite database (WAL), a single process,
+  zero telemetry.
+
 ## What's inside
 
 - **Backend** — Python, FastAPI + SQLite (WAL): REST under `/api/*`, MCP under
   `/mcp`, migrations and demo seed on an empty DB, UI settings stored under
-  the `ui.settings` meta key. Port 8770 (env `FAMILYTREE_PORT`).
+  the `ui.settings` meta key. Port 8770 (env `KINLEDGER_PORT`).
 - **Frontend** — React 19 + Vite + TypeScript; the graph is mermaid 12 with a
   generations layout; an i18n layer with resource locales; dark theme by default.
 - **MCP** — FastMCP tools are at parity with REST; a stdio supervisor proxy
@@ -146,7 +178,7 @@ besides the tree tools it adds a backend lifecycle (`backend_start()` /
       "type": "local",
       "command": ["python", "<repo>/familytree_mcp/mcp_supervisor.py"],
       "environment": {
-        "FAMILYTREE_TOKEN": "<key from settings: Settings → Integration → Access key → Generate>"
+        "KINLEDGER_TOKEN": "<key from settings: Settings → Integration → Access key → Generate>"
       },
       "enabled": true
     }
@@ -182,7 +214,7 @@ Updating is `git pull` + restart: then proceed as on first run
 
 - **Data is preserved**: the database (`data/familytree.db`) and media
   (`data/`) live outside git; updates do not touch them. With a custom
-  `FAMILYTREE_DATA_DIR` — the same rule applies.
+  `KINLEDGER_DATA_DIR` — the same rule applies.
 - **Migrations are applied automatically**: on every start `init_db()` checks
   the schema and applies migrations (new fields, new tables); on an
   already-migrated database it is a no-op. No manual SQL required.
@@ -201,12 +233,14 @@ Updating is `git pull` + restart: then proceed as on first run
 Single bearer token for the whole app — Web UI, REST `/api/*`, media `/media/*`
 and MCP `/mcp` (added 21.12.2026; presence semantics since 22.12 — the key can
 be generated in Settings → Integration, block "Access key").
+Project env variables are `KINLEDGER_*`; the old `FAMILYTREE_*` names are
+supported as legacy aliases (since 23.12.2026).
 
-- **Token present** (`FAMILYTREE_TOKEN` env or the `<DATA_DIR>/token` file) —
+- **Token present** (`KINLEDGER_TOKEN` env or the `<DATA_DIR>/token` file) —
   auth is required everywhere, including localhost. The token is resolved per
   request: generating/rotating/deleting it takes effect immediately, no restart.
 - **No token** — localhost is open without friction (dev default). In network
-  mode (`FAMILYTREE_HOST` not `127.0.0.1`/`localhost`/`::1`) with an empty env —
+  mode (`KINLEDGER_HOST` not `127.0.0.1`/`localhost`/`::1`) with an empty env —
   the token is auto-generated at startup, saved to `data/token` and reused
   across restarts; the path is printed to the console.
 - The UI keeps the token in localStorage (`familytree:token`) and sends every
@@ -232,7 +266,8 @@ be generated in Settings → Integration, block "Access key").
 ## Support the project
 
 The project is open source (MIT). If Kin Ledger helps you keep your family
-memory, support its development with a donation: <https://pay.cloudtips.ru/p/70e82f0b>
+memory, support its development with a donation (works with Russian payment
+systems only): <https://pay.cloudtips.ru/p/70e82f0b>
 
 Stars, issues and forks help the project find people.
 

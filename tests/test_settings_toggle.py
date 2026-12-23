@@ -10,7 +10,7 @@
     работает НА ЛЕТУ (тот же сервер, без рестарта).
 
 Механика как в test_families_mcp.py — подъём run.py в subprocess на
-свободном порту (изолированная temp БД через FAMILYTREE_DATA_DIR) +
+свободном порту (изолированная temp БД через KINLEDGER_DATA_DIR) +
 MCP-клиент по streamable HTTP.
 """
 
@@ -60,8 +60,8 @@ def server_env(temp_db, monkeypatch):
     db.init_db()
 
     port = _free_port()
-    monkeypatch.setenv("FAMILYTREE_DATA_DIR", str(db.DATA_DIR))
-    monkeypatch.setenv("FAMILYTREE_PORT", str(port))
+    monkeypatch.setenv("KINLEDGER_DATA_DIR", str(db.DATA_DIR))
+    monkeypatch.setenv("KINLEDGER_PORT", str(port))
     log_path = db.DATA_DIR / "server.log"
     log = open(log_path, "w", encoding="utf-8")
     proc = subprocess.Popen(

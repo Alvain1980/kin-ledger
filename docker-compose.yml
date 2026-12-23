@@ -13,10 +13,10 @@ services:
     ports:
       - "8770:8770"
     environment:
-      FAMILYTREE_HOST: 0.0.0.0        # внутри контейнера биндим все интерфейсы
-      FAMILYTREE_PORT: "8770"
-      FAMILYTREE_DATA_DIR: /data
-      # FAMILYTREE_TOKEN: мой-токен   # раскомментировать, чтобы задать фиксированный
+      KINLEDGER_HOST: 0.0.0.0        # внутри контейнера биндим все интерфейсы
+      KINLEDGER_PORT: "8770"
+      KINLEDGER_DATA_DIR: /data
+      # KINLEDGER_TOKEN: мой-токен   # раскомментировать, чтобы задать фиксированный
       # токен вместо автогенерированного при первом старте
     volumes:
       - familytree-data:/data

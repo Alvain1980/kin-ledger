@@ -1,6 +1,6 @@
 """MCP round-trip families: add_family / update_family / remove_family + алиас
 add_relationship(type='spouse'). Механика как в smoke_test.py — подъём run.py
-в subprocess на свободном порту ( изолированная temp БД через FAMILYTREE_DATA_DIR)
+в subprocess на свободном порту ( изолированная temp БД через KINLEDGER_DATA_DIR)
 и MCP-клиент по streamable HTTP.
 """
 
@@ -41,8 +41,8 @@ def mcp_env(temp_db, monkeypatch):
     ids = {"a": a["id"], "b": b["id"], "c": c["id"]}
 
     port = _free_port()
-    monkeypatch.setenv("FAMILYTREE_DATA_DIR", str(db.DATA_DIR))
-    monkeypatch.setenv("FAMILYTREE_PORT", str(port))
+    monkeypatch.setenv("KINLEDGER_DATA_DIR", str(db.DATA_DIR))
+    monkeypatch.setenv("KINLEDGER_PORT", str(port))
     log_path = db.DATA_DIR / "server.log"
     log = open(log_path, "w", encoding="utf-8")
     proc = subprocess.Popen(

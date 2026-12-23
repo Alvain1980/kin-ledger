@@ -2,7 +2,7 @@
 
 Правила (решения владельца 21.12.2026, дельта 22.12.2026):
 - ОДИН токен на всё: Web UI + REST /api/* + MCP /mcp + раздача /media.
-- Источник: env FAMILYTREE_TOKEN приоритетный; иначе файл <DATA_DIR>/token.
+- Источник: env KINLEDGER_TOKEN (legacy FAMILYTREE_TOKEN) приоритетный; иначе файл <DATA_DIR>/token.
 - Presence токена (env ИЛИ файл) = auth на ВСЕХ поверхностях, включая
   localhost. Токен определяется на каждый запрос (config.TokenProvider,
   кэш по mtime+size): live-генерация/ротация/удаление ключа через настройки

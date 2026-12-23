@@ -1,19 +1,22 @@
-"""Сборка KinLedger.exe (PyInstaller --onefile, console) + свежий frontend.
+"""Сборка KinLedger.exe (PyInstaller onefile, windowed) + свежий frontend.
 
 Шаги:
   1. frontend-react: npm run build (tsc --noEmit && vite build) → свежий dist/.
-  2. Проверка backend-зависимостей (requirements.txt) и PyInstaller;
-     при отсутствии — pip install.
-  3. PyInstaller: --onefile --console, dist фронтенда вкладывается по
-     относительному пути frontend-react/dist (внутри _MEIPASS резолвится
-     как PROJECT_ROOT/frontend-react/dist — см. familytree/config.py),
-     collect-submodules для uvicorn/mcp/anyio (динамические импорты).
+  2. Проверка backend-runtime-зависимостей (requirements.txt) и PyInstaller;
+     при отсутствии — pip install (PyInstaller — запиненная версия PYINSTALLER_PIN).
+  3. PyInstaller: вся конфигурация сборки — в KinLedger.spec (каноническая
+     отслеживаемая конфигурация, W6): onefile, windowed (console=False — логи
+     в DATA_DIR/launcher.log, W4), version-ресурс version_info.txt, dist
+     фронтенда вкладывается по относительному пути frontend-react/dist (внутри
+     _MEIPASS резолвится как PROJECT_ROOT/frontend-react/dist — см.
+     familytree/config.py), collect-submodules для uvicorn/mcp/anyio
+     (динамические импорты) и data-файлы webview (js/). CLI-аргументы PyInstaller
+     (--onefile/--console/--add-data/...) из этого скрипта убраны.
   4. Проверка dist/KinLedger.exe, путь и размер.
 
 Запуск: python build_exe.py   (из корня kin-ledger)
 """
 
-import os
 import shutil
 import subprocess
 import sys
@@ -33,28 +36,20 @@ FRONTEND = ROOT / "frontend-react"
 DIST = ROOT / "dist"
 EXE = DIST / "KinLedger.exe"
 
-BACKEND_DEPS = ("fastapi", "uvicorn", "mcp", "httpx", "pydantic", "starlette", "anyio")
+# Runtime-зависимости бэкенда (requirements.txt). webview (pywebview) и clr
+# (pythonnet) лениво импортируются в оконном режиме (exe_launcher
+# run_desktop_window → webview.platforms.winforms → clr): сборка не имеет
+# права молча пройти без них — иначе окно упадёт на машине пользователя.
+BACKEND_DEPS = (
+    "fastapi", "uvicorn", "mcp", "httpx", "pydantic", "starlette", "anyio",
+    "websockets", "multipart", "webview", "clr",
+)
 
-PYINSTALLER_ARGS = [
-    "--noconfirm",
-    "--clean",
-    "--onefile",
-    "--console",
-    "--name", "KinLedger",
-    # frontend/dist → bundle-root/frontend-react/dist (разделитель — os.pathsep:
-    # ';' на Windows). PROJECT_ROOT внутри _MEIPASS = корень бандла.
-    "--add-data",
-    f"{FRONTEND / 'dist'}{os.pathsep}frontend-react/dist",
-    # Динамические импорты: uvicorn (loops/protocols/logging подбираются по
-    # имени), mcp (подмодули server.*), anyio (бэкенды).
-    "--collect-submodules", "uvicorn",
-    "--collect-submodules", "mcp",
-    "--collect-submodules", "anyio",
-    # Lazy-импорт python-multipart внутри fastapi (Form/UploadFile).
-    "--hidden-import", "multipart",
-    "--hidden-import", "python_multipart",
-    str(ROOT / "exe_launcher.py"),
-]
+# Запиненный PyInstaller (W6): воспроизводимая сборка. 6.22.3 — проверенная
+# версия для Python 3.14 (ставится и работает); pyinstaller-hooks-contrib
+# тянется как зависимость (hooks для webview/clr_loader — внутри него).
+PYINSTALLER_PIN = "pyinstaller==6.22.3"
+PYINSTALLER_VERSION = PYINSTALLER_PIN.split("==", 1)[1]
 
 
 def run(cmd, cwd=None, shell=False) -> None:
@@ -84,9 +79,12 @@ def check_pyinstaller() -> None:
     r = subprocess.run(
         [sys.executable, "-m", "PyInstaller", "--version"], capture_output=True
     )
-    if r.returncode != 0:
-        print("[build] PyInstaller не найден — ставлю.")
-        run([sys.executable, "-m", "pip", "install", "pyinstaller"])
+    installed = r.stdout.decode("utf-8", errors="replace").strip() if r.returncode == 0 else ""
+    if installed == PYINSTALLER_VERSION:
+        print(f"[build] PyInstaller {installed} (пин) на месте.")
+        return
+    print(f"[build] PyInstaller {installed or 'не найден'} — ставлю запиненный {PYINSTALLER_PIN}.")
+    run([sys.executable, "-m", "pip", "install", PYINSTALLER_PIN])
 
 
 def human_size(n: int) -> str:
@@ -110,8 +108,11 @@ def main() -> None:
     check_backend_deps()
     check_pyinstaller()
 
-    # 3. PyInstaller.
-    run([sys.executable, "-m", "PyInstaller", *PYINSTALLER_ARGS], cwd=ROOT)
+    # 3. PyInstaller: конфигурация — в KinLedger.spec (канон, W6).
+    run(
+        [sys.executable, "-m", "PyInstaller", "KinLedger.spec", "--noconfirm", "--clean"],
+        cwd=ROOT,
+    )
 
     # 4. Проверка результата.
     if not EXE.exists():

@@ -1,8 +1,8 @@
 """Smoke-тест FamilyTree: REST-контракт + MCP round-trip (headless, без браузера).
 
 Запуск:  python tests/smoke_test.py
-Поднимает сервер на 127.0.0.1:8791 (FAMILYTREE_PORT) с изолированным
-временным data-каталогом (FAMILYTREE_DATA_DIR) и проверяет каждую
+Поднимает сервер на 127.0.0.1:8791 (KINLEDGER_PORT) с изолированным
+временным data-каталогом (KINLEDGER_DATA_DIR) и проверяет каждую
 точку контракта. Печатает PASS/FAIL по каждой проверке, итог — в конце.
 """
 
@@ -579,8 +579,8 @@ def main() -> int:
     BASE = f"http://{HOST}:{port}"
     print(f"FamilyTree smoke test — {BASE}")
     env = dict(os.environ)
-    env["FAMILYTREE_PORT"] = str(PORT)
-    env["FAMILYTREE_DATA_DIR"] = str(DATA_DIR)
+    env["KINLEDGER_PORT"] = str(PORT)
+    env["KINLEDGER_DATA_DIR"] = str(DATA_DIR)
     env["PYTHONUTF8"] = "1"
     # stdout → файл, НЕ pipe: иначе буфер pipe забьётся access-логами
     # и сервер заблокируется на записи (MCP-запрос висила бы вечно)

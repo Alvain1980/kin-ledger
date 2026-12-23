@@ -1,0 +1,57 @@
+name: CI Smoke
+
+# Постоянная верификация, что сборка даёт РАБОЧИЙ exe (W7, план #1953).
+# В отличие от release.yml (тег 'v*' → GitHub Release + asset KinLedger.exe),
+# этот workflow НИЧЕГО не публикует: только сборка + smoke-тест dist/KinLedger.exe
+# (запуск с KINLEDGER_NO_BROWSER=1 в изолированном DATA_DIR, поллинг /api/meta
+# до HTTP 200, валидация JSON, убийство всех процессов).
+# Триггеры: push в main (проверка мержей) и ручной запуск (workflow_dispatch).
+# Релизный механизм по тегам — работа release.yml; здесь его нет намеренно.
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-smoke:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      # Шаги сборки зеркалят проверенные шаги release.yml (те же версии actions).
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+
+      - name: Install frontend dependencies
+        working-directory: frontend-react
+        run: npm ci
+
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+
+      # build_exe.py самодостаточен: npm run build (фронт), pip install
+      # requirements.txt при отсутствии зависимостей, установка PyInstaller,
+      # сборка по каноническому KinLedger.spec и проверка dist/KinLedger.exe.
+      - name: Build exe
+        run: python build_exe.py
+
+      # Smoke-тест (scripts/ci_smoke.py): запуск exe headless (KINLEDGER_NO_BROWSER=1),
+      # изолированный KINLEDGER_DATA_DIR, KINLEDGER_QUIET_SEED=1, свободный порт;
+      # поллинг /api/meta до HTTP 200 (таймаут 90 с), проверка JSON
+      # {network_mode, auth_required}, убийство всех процессов KinLedger.exe.
+      # STRICT (W7): post-ready краш (процесс умер сам после HTTP 200) или
+      # FATAL/UnicodeEncodeError в launcher.log = провал.
+      # При провале — launcher.log в лог джобы и non-zero exit (красная сборка).
+      - name: Smoke test exe
+        run: python scripts/ci_smoke.py

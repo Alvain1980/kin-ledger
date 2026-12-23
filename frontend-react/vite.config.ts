@@ -11,7 +11,7 @@ export default defineConfig({
   },
   server: {
     proxy: {
-      // Dev-прокси к живому бэкенду (:8770, override — FAMILYTREE_PORT).
+      // Dev-прокси к живому бэкенду (:8770, override — KINLEDGER_PORT).
       // /api — REST (дерево, люди, настройки UI);
       // /media — раздача data/media (фото/видео/доки по относительным
       // путям /media/<person_id>/<файл>, роут serve_media в api.py).

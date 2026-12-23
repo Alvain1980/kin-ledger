@@ -320,6 +320,10 @@ export interface HealthResponse {
 export interface ServerMeta {
   network_mode: boolean
   auth_required: boolean
+  /** Источник актуального токена для хинта TokenGate (W10, 24.12.2026):
+   * 'env'/'file'/null. ЗНАЧЕНИЕ токена в ответ не входит (маршрут публичный).
+   * Опционально — страховка от старого сервера без поля. */
+  token_source?: 'env' | 'file' | null
 }
 
 /** GET/DELETE /api/auth/token (дельта 22.12.2026): статус ключа доступа.

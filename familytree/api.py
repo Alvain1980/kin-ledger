@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 import uuid
 from pathlib import Path
@@ -50,6 +51,13 @@ VIDEO_EXTS = {"mp4", "webm", "mov"}
 TEXT_EXTS = {"txt", "md"}
 ALL_KINDS = {"photo", "video", "text", "doc", "link"}
 
+# P2-7 (решение владельца 23.12.2026): лимиты загрузки по kind'у и размер чанка
+# чтения — весь файл не держим в памяти. Лимит применяется к фото и видео; для
+# прочих kind'ов (text/doc) лимит фото-границы достаточен.
+UPLOAD_CHUNK_SIZE = 1024 * 1024  # 1 МБ
+PHOTO_MAX_BYTES = 100 * 1024 * 1024  # фото — 100 МБ
+VIDEO_MAX_BYTES = 500 * 1024 * 1024  # видео — 500 МБ
+
 
 class ApiError(Exception):
     """Ошибка API → JSON {"error": "..."} с нужным статусом."""
@@ -82,15 +90,17 @@ def _safe_name(filename: str) -> str:
     return name[:100] or "file"
 
 
-def store_upload(person_id: str, data: bytes, original_name: str) -> tuple[str, str]:
-    """Сохраняет байты в data/media/<person_id>/<uuid>_<имя>.
+def store_upload(person_id: str, tmp_path: Path, original_name: str) -> tuple[str, str]:
+    """Атомарно переносит temp-файл в data/media/<person_id>/<uuid>_<имя>.
 
-    Возвращает (source_path относительно data/, url "/media/...").
+    Возвращает (source_path относительно data/, url "/media/..."). Очистка
+    temp-файла при отказе — на вызывающей стороне (upload_media/copy_local_file).
     """
     stored = f"{uuid.uuid4().hex[:12]}_{_safe_name(original_name)}"
     target_dir = MEDIA_DIR / person_id
     target_dir.mkdir(parents=True, exist_ok=True)
-    (target_dir / stored).write_bytes(data)
+    target = target_dir / stored
+    os.replace(tmp_path, target)  # атомарный rename внутри одной ФС
     rel = f"media/{person_id}/{stored}"
     return rel, f"/{rel}"
 
@@ -107,16 +117,60 @@ def resolve_local_path(src: str) -> Path:
 
 
 def copy_local_file(person_id: str, src: Path) -> tuple[str, str]:
-    """Копирует локальный файл в data/media/<person_id>/ (как store_upload)."""
-    return store_upload(person_id, src.read_bytes(), src.name)
+    """Копирует локальный файл в data/media/<person_id>/ (как store_upload).
 
+    Пишет во временный файл в целевом каталоге и переименовывает атомарно —
+    при отказе temp не остаётся (P2-7: сиротских файлов на диске быть не должно).
 
-def safe_data_file(rel_path: str) -> Optional[Path]:
-    """Разрешает путь под data/ (защита от traversal); None — если вне data/."""
+    Лимиты — паритет с upload_media (P2-7/ревью 23.12): kind определяется
+    расширением src.name (для локального файла content-type недоступен), фото —
+    PHOTO_MAX_BYTES, видео — VIDEO_MAX_BYTES. Ранний отказ по stat, если файл
+    заведомо больше лимита; ОСНОВНОЙ контроль — фактически скопированные байты
+    (порции UPLOAD_CHUNK_SIZE, весь файл в память не держим).
+    """
+    media_kind = guess_kind(src.name, None)
+    limit = VIDEO_MAX_BYTES if media_kind == "video" else PHOTO_MAX_BYTES
     try:
-        candidate = (DATA_DIR / rel_path).resolve()
-        data_root = DATA_DIR.resolve()
-        if candidate == data_root or data_root not in candidate.parents:
+        if src.stat().st_size > limit:  # ранний отказ: копировать заведомо нечего
+            raise ApiError(413, f"file too large: {media_kind} limit "
+                                f"{limit // (1024 * 1024)} MB")
+    except OSError:
+        pass  # stat не удался — решение по фактически скопированным байтам
+    target_dir = MEDIA_DIR / person_id
+    target_dir.mkdir(parents=True, exist_ok=True)
+    tmp = target_dir / f"upload-{uuid.uuid4().hex}"
+    total = 0
+    try:
+        with open(tmp, "wb") as out, open(src, "rb") as inp:
+            while chunk := inp.read(UPLOAD_CHUNK_SIZE):
+                total += len(chunk)
+                if total > limit:
+                    raise ApiError(413, f"file too large: {media_kind} limit "
+                                        f"{limit // (1024 * 1024)} MB")
+                out.write(chunk)
+        if total == 0:
+            raise ApiError(400, "empty file")
+        return store_upload(person_id, tmp, src.name)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def safe_media_file(path: str) -> Optional[Path]:
+    """Разрешает путь медиа-файла строго внутри MEDIA_DIR (защита от
+    traversal); None — если вне.
+
+    Security-фикс (P0-1, 23.12.2026): маршрут /media раньше шёл через
+    safe_data_file("media/" + path) — кандидат резолвился от DATA_DIR, и
+    ../-traversal доставал ЛЮБОЙ файл под data/ (токен доступа, SQLite-БД).
+    Теперь кандидат считается от MEDIA_DIR, а финальный resolved-путь обязан
+    быть строгим потомком корня медиа — symlink, ведущий наружу, отклоняется
+    (resolve() раскрывает его до проверки).
+    """
+    try:
+        root = MEDIA_DIR.resolve()
+        candidate = (root / path).resolve()
+        if candidate == root or root not in candidate.parents:
             return None
         return candidate
     except (OSError, ValueError):
@@ -128,21 +182,6 @@ def person_or_404(conn, pid: str) -> dict[str, Any]:
     if person is None:
         raise ApiError(404, f"person not found: {pid}")
     return person
-
-
-def _collect_descendants(conn, pid: str) -> set[str]:
-    """Все потомки pid (дети, внуки, …) в графе родитель→ребёнок.
-
-    Обход с множеством посещённых: завершается даже если в графе уже есть цикл.
-    """
-    result: set[str] = set()
-    stack = [pid]
-    while stack:
-        for child in db.children_of(conn, stack.pop()):
-            if child["id"] not in result:
-                result.add(child["id"])
-                stack.append(child["id"])
-    return result
 
 
 def _family_dto(row: dict[str, Any]) -> dict[str, Any]:
@@ -177,11 +216,17 @@ def meta(request: Request) -> dict[str, Any]:
     токена (env → файл на текущий момент): live-генерация ключа через
     настройки сразу делает meta.auth_required=true, иначе TokenGate не
     узнал бы о закрытии сервера до перезагрузки страницы.
+
+    token_source (W10): источник актуального токена ('env'/'file'/None) —
+    хинт TokenGate подсказывает пользователю ГДЕ взять ключ (файл в
+    %APPDATA%\\KinLedger либо env KINLEDGER_TOKEN), не угадывая наугад.
+    ЗНАЧЕНИЕ токена сюда НЕ попадает — только источник (публичный маршрут).
     """
-    token, _ = request.app.state.token_provider.current()
+    token, source = request.app.state.token_provider.current()
     return {
         "network_mode": bool(request.app.state.network_mode),
         "auth_required": token is not None,
+        "token_source": source,
     }
 
 
@@ -203,7 +248,7 @@ def get_auth_token(request: Request) -> dict[str, Any]:
 
     Закрыт как остальные /api/* при включённом auth — вызывающий уже
     аутентифицирован; при auth-выключенном сервере (localhost без токена)
-    открыт. env-приоритет: задан FAMILYTREE_TOKEN → source='env', значение
+    открыт. env-приоритет: задан KINLEDGER_TOKEN (legacy FAMILYTREE_TOKEN) → source='env', значение
     ключа — то, что принимает сервер.
     """
     return _token_status(request)
@@ -215,12 +260,12 @@ def generate_auth_token() -> dict[str, str]:
 
     Новый токен (secrets.token_urlsafe(24)) записывается в <DATA_DIR>/token
     (перетирание старого = ротация) и печатается в консоль в том же стиле,
-    что и network-автоген. Env FAMILYTREE_TOKEN приоритетнее файла — тогда
+    что и network-автоген. Env-токен (KINLEDGER_TOKEN/legacy FAMILYTREE_TOKEN) приоритетнее файла — тогда
     409: генерация бессмысленна, сервер принимает только env-токен.
     """
     if config.env_token():
         raise ApiError(
-            409, "env FAMILYTREE_TOKEN в приоритете, файл игнорируется"
+            409, "env KINLEDGER_TOKEN в приоритете, файл игнорируется"
         )
     token = config.new_token()
     config.write_token_file(token)
@@ -234,7 +279,18 @@ def delete_auth_token(request: Request) -> dict[str, Any]:
 
     Env-токен удалением файла не трогается (приоритет env) — статус вернётся
     с source='env'. Возвращает новый статус ключа (как GET).
+
+    Security-фикс (P0-2, 23.12.2026): в сетевом режиме удаление ЗАПРЕЩЕНО
+    (409) — presence файла ключа включает auth на всех поверхностях, и его
+    удаление открывало LAN-сервер одним кликом из UI настроек. Инвариант:
+    открытый режим через Web UI/REST в network-режиме недостижим, для смены
+    ключа есть ротация (POST — доступна всегда).
     """
+    if request.app.state.network_mode:
+        raise ApiError(
+            409,
+            "Удаление ключа запрещено в сетевом режиме; используйте ротацию",
+        )
     config.delete_token_file()
     return _token_status(request)
 
@@ -394,12 +450,26 @@ def create_person(body: PersonCreate) -> dict[str, Any]:
                     f"(tree {p.get('tree_id')} != {target_tree})",
                 )
 
+        # Пересечение parent_ids/child_ids (P1-5): один id в обоих списках →
+        # встречные рёбра (X→новый и новый→X — цикл в графе). Отказ ДО
+        # создания человека: в БД ничего не пишется.
+        overlap = sorted(set(body.parent_ids) & set(body.child_ids))
+        if overlap:
+            raise ApiError(
+                400,
+                f"person id in both parent_ids and child_ids: "
+                f"{', '.join(overlap)}",
+            )
+
         person = db.create_person_row(
             conn,
             name=body.name,
             role=body.role,
             years=body.years,
-            bio=body.bio,
+            # P2-9 (решение 23.12.2026): bio больше НЕ дублируется в колонку —
+            # текст живёт только в bio_blocks (категория legacy). Паритет с
+            # MCP add_person; колонка people.bio объявлена устаревшей.
+            bio="",
             gender=body.gender,
             photo=body.photo,
             photo_alt=body.photo_alt,
@@ -411,10 +481,17 @@ def create_person(body: PersonCreate) -> dict[str, Any]:
         )
         if body.bio:
             db.create_bio_block(conn, person["id"], body.bio, "legacy", 0)
-            person["bio"] = ""
+        # P1-5: общий валидатор каждой пары (паритет с add_parent; cross-tree
+        # и циклы уже отсечены выше, здесь — защита в глубину).
         for pid in dict.fromkeys(body.parent_ids):
+            err = db.validate_parent_child(conn, pid, person["id"])
+            if err:
+                raise ApiError(400, err)
             db.add_parent_child(conn, pid, person["id"])
         for cid in dict.fromkeys(body.child_ids):
+            err = db.validate_parent_child(conn, person["id"], cid)
+            if err:
+                raise ApiError(400, err)
             db.add_parent_child(conn, person["id"], cid)
         if body.spouse_id:
             db.add_family(conn, person["id"], body.spouse_id)
@@ -434,6 +511,17 @@ def patch_person(person_id: str, body: PersonPatch) -> dict[str, Any]:
     for k in ("last_name", "first_name", "middle_name", "name_note"):
         if k in fields and fields[k] is None:
             fields[k] = ""
+    # Явный null в name/role/years → 422 (P1-3, 23.12.2026): эти колонки не
+    # допускают NULL в ответной модели Person — NULL ломал сериализацию всего
+    # GET /api/tree (500). Отказ ДО открытия транзакции: запись не мутируется.
+    # Отсутствие поля — не null (no-op); photo/gender null принимают легально.
+    for k in ("name", "role", "years"):
+        if k in fields and fields[k] is None:
+            raise ApiError(
+                422,
+                f"{k}: явный null недопустим — передайте поле без значения "
+                "или строкой",
+            )
     # Смешанный payload: name вместе с любым ФИО-полем → 422 (вместо
     # молчаливой потери переданного name).
     if (fields.get("name") or "").strip() and any(
@@ -462,10 +550,14 @@ def patch_person(person_id: str, body: PersonPatch) -> dict[str, Any]:
 @router.delete("/api/people/{person_id}")
 def delete_person(person_id: str) -> dict[str, Any]:
     with db.get_db() as conn:
+        # P2-10: собираем пути медиа ДО удаления записи (после удаления
+        # человек не находится); файлы удаляем с диска после коммита транзакции.
+        media_paths = db.collect_media_source_paths(conn, [person_id])
         existed = db.delete_person_row(conn, person_id)
     if not existed:
         raise ApiError(404, f"person not found: {person_id}")
-    return {"ok": True}  # parent_child/media — каскадом, families — явно в delete_person_row; файлы на диске остаются
+    db.delete_media_files(media_paths)
+    return {"ok": True}  # parent_child/media — каскадом, families — явно в delete_person_row
 
 
 @router.post("/api/people/{child_id}/parents")
@@ -473,23 +565,16 @@ def add_parent(child_id: str, body: ParentLinkCreate) -> dict[str, Any]:
     """Привязывает существующего человека как родителя существующего (идемпотентно)."""
     parent_id = body.parent_id
     with db.get_db() as conn:
-        child = person_or_404(conn, child_id)
+        person_or_404(conn, child_id)
         parent = db.get_person_row(conn, parent_id)
         if parent is None:
             raise ApiError(400, f"unknown person id: {parent_id}")
-        if parent_id == child_id:
-            raise ApiError(400, "cannot be own parent")
-        # Cross-tree: родитель и ребёнок должны быть в одном дереве.
-        if child.get("tree_id") != parent.get("tree_id"):
-            raise ApiError(
-                400,
-                f"cross-tree link not allowed: parent tree "
-                f"{parent.get('tree_id')} != child tree {child.get('tree_id')}",
-            )
-        # Цикл: родитель не должен быть потомком ребёнка — иначе ребро
-        # замкнёт петлю в графе (ребёнок станет предком собственного родителя).
-        if parent_id in _collect_descendants(conn, child_id):
-            raise ApiError(400, "cycle detected: parent is a descendant")
+        # P1-5: общие проверки ребра (self-loop, cross-tree, цикл) — в db-
+        # валидаторе; паритет с MCP add_relationship (сообщения — как в
+        # замороженном контракте API_CONTRACT.md).
+        err = db.validate_parent_child(conn, parent_id, child_id)
+        if err:
+            raise ApiError(400, err)
         exists = conn.execute(
             "SELECT 1 FROM parent_child WHERE parent_id = ? AND child_id = ?",
             (parent_id, child_id),
@@ -580,25 +665,64 @@ async def upload_media(
     # Async-эндпоинт не выполняет sync SQLite на event loop: и проверка человека
     # (read), и запись (диск store_upload + SQLite add_media_row) — в рабочем
     # потоке. Проверка — ДО чтения файла: на 404 не буферим аплоад и не пишем
-    # на диск. Async нужен лишь ради await file.read().
+    # на диск. Async нужен лишь ради чтения файла порциями.
     def _check_person() -> None:
         with db.get_db() as conn:
             person_or_404(conn, person_id)
 
     await asyncio.to_thread(_check_person)
-    data = await file.read()
-    if not data:
-        raise ApiError(400, "empty file")
     media_kind = guess_kind(file.filename or "upload", kind)
+    limit = VIDEO_MAX_BYTES if media_kind == "video" else PHOTO_MAX_BYTES
 
-    def _write() -> dict[str, Any]:
-        source_path, url = store_upload(person_id, data, file.filename or "upload")
-        with db.get_db() as conn:
-            return db.add_media_row(
-                conn, person_id, media_kind, title, description, source_path, url
-            )
+    # W8 P2: ранней проверки по Content-Length НЕТ (удаля): CL всего
+    # multipart-запроса включает обвязку (boundary, заголовки части, form-поля)
+    # и на файле РОВНО лимита заведомо больше лимита РАЗМЕРА ФАЙЛА → ложный
+    # 413 (repro ревьюера: файл 128 Б, лимит 128, CL 299). Единственный источник
+    # истины — фактически прочитанные байты ниже; поддельным заголовком не
+    # обходится (заголовок может врать — решение по байтам).
 
-    return await asyncio.to_thread(_write)
+    # P2-7: читаем порциями и пишем во временный файл ВНУТРИ целевого каталога
+    # (media/<pid>/) — весь файл в память не держим. При успехе финальный rename
+    # делает store_upload; при любом отказе temp-файл удаляется.
+    target_dir = MEDIA_DIR / person_id
+    target_dir.mkdir(parents=True, exist_ok=True)
+    tmp_path = target_dir / f"upload-{uuid.uuid4().hex}"
+    total = 0
+    try:
+        with open(tmp_path, "wb") as out:
+            while chunk := await file.read(UPLOAD_CHUNK_SIZE):
+                total += len(chunk)
+                if total > limit:
+                    raise ApiError(413, f"file too large: {media_kind} limit "
+                                        f"{limit // (1024 * 1024)} MB")
+                out.write(chunk)
+        if total == 0:
+            raise ApiError(400, "empty file")
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+    def _finish() -> dict[str, Any]:
+        try:
+            source_path, url = store_upload(person_id, tmp_path, file.filename or "upload")
+        except BaseException:
+            # Отказ переноса (os.replace: target занят/permission) — temp-файл
+            # удаляем: сиротских файлов быть не должно (паритет с except в цикле
+            # чтения выше; если replace УСПЕЛ — temp уже не существует).
+            tmp_path.unlink(missing_ok=True)
+            raise
+        try:
+            with db.get_db() as conn:
+                return db.add_media_row(
+                    conn, person_id, media_kind, title, description, source_path, url
+                )
+        except Exception:
+            # Ошибка записи БД — удаляем уже созданный файл: сиротских файлов
+            # при отказе не быть (P2-7).
+            Path(DATA_DIR / source_path).unlink(missing_ok=True)
+            raise
+
+    return await asyncio.to_thread(_finish)
 
 
 @router.post("/api/people/{person_id}/media/link", status_code=201, response_model=Media)
@@ -629,7 +753,11 @@ def delete_media(media_id: str) -> dict[str, Any]:
     if row is None:
         raise ApiError(404, f"media not found: {media_id}")
     if row.get("source_path"):  # внешний URL — не трогаем
-        f = safe_data_file(row["source_path"])
+        # P2-11: строгий resolved-контур внутри MEDIA_DIR (source_path хранится
+        # относительно data/): при подменённом в БД пути (например "token" или
+        # "../../token") удаление НЕ выйдет за пределы media/ — целевой файл
+        # вне media/ не тронут.
+        f = db.media_file_for_source_path(row["source_path"])
         if f is not None and f.is_file():
             try:
                 f.unlink()
@@ -756,9 +884,17 @@ def rename_tree(tree_id: str, body: TreePatch) -> dict[str, Any]:
 def delete_tree(tree_id: str) -> dict[str, Any]:
     """Удаляет дерево и всех его людей (остальные деревья не затрагиваются)."""
     with db.get_db() as conn:
+        # P2-10: собираем пути медиа всех людей дерева ДО удаления (delete_tree
+        # снимает людей каскадом); файлы удаляем с диска после коммита.
+        person_ids = [
+            r["id"]
+            for r in conn.execute("SELECT id FROM people WHERE tree_id = ?", (tree_id,))
+        ]
+        media_paths = db.collect_media_source_paths(conn, person_ids)
         ok = db.delete_tree(conn, tree_id)
     if not ok:
         raise ApiError(404, f"tree not found: {tree_id}")
+    db.delete_media_files(media_paths)
     return {"ok": True}
 
 
@@ -804,12 +940,13 @@ async def patch_ui_settings(request: Request) -> dict[str, Any]:
 
 @router.get("/media/{path:path}")
 def serve_media(path: str):
-    """Раздача data/media по относительному пути (mime — по расширению)."""
-    if path.startswith("/"):
-        path = path.lstrip("/")
-    # маршрут /media/{path:path} снимает префикс "media/" — пути в БД
-    # хранятся относительно data/ (media/<pid>/<файл>), поэтому доклеиваем
-    f = safe_data_file(f"media/{path}")
+    """Раздача data/media по относительному пути (mime — по расширению).
+
+    Единые ворота — safe_media_file (security-фикс P0-1, 23.12.2026):
+    финальный resolved-путь обязан лежать строго внутри MEDIA_DIR; никакой
+    вырезки строк и опоры на клиентскую нормализацию URL.
+    """
+    f = safe_media_file(path)
     if f is None or not f.is_file():
         raise ApiError(404, "media not found")
     return FileResponse(str(f))
