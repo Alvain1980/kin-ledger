@@ -625,7 +625,7 @@ media_files, media_missing}`, `schema_marker`) + снимок базы (`kinledg
 `Content-Disposition: attachment; filename="KinLedger-backup-<версия>-<дата>.kinbackup"`.
 Снимок БД консистентный (sqlite backup API из свежего соединения — сервер во
 время экспорта может работать, запрос не блокируется). Ошибки: 409
-`{"error": "database is not initialized yet: …"}` — БД не инициализирована;
+`{"error": "database is not initialized yet"}` — БД не инициализирована;
 401 без токена.
 
 ### `POST /api/backup/import` → замена данных
