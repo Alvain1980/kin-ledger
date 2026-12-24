@@ -5,6 +5,17 @@ All notable changes to **Kin Ledger** («Родовое») are documented in thi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - Unreleased
+
+### Changed
+
+- **Database file renamed** `familytree.db` → `kinledger.db`. Existing
+  installations (v0.1.0–0.2.0) upgrade automatically: on first start
+  `init_db()` renames a legacy `familytree.db` to `kinledger.db` (data is
+  preserved); if both files are present, `kinledger.db` is used and the legacy
+  file is left untouched. Migration backups follow the current database name
+  (`kinledger.db.pre-<migration>-<ts>`).
+
 ## [0.2.0] - 2026-12-24
 
 A major release focused on **security hardening**, a **native desktop launcher**, and a

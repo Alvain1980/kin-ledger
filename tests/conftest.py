@@ -22,9 +22,9 @@ collect_ignore = ["smoke_test.py", "qa"]
 
 @pytest.fixture
 def temp_db(tmp_path, monkeypatch):
-    """Изолированная familytree.db в временном data-каталоге (прод не трогаем).
+    """Изолированная kinledger.db в временном data-каталоге (прод не трогаем).
 
-    Монкипатчит модульные глобалы familytree.db (DATA_DIR/DB_PATH/MEDIA_DIR, на
+    Монкипатчит модульные глобалы familytree/db.py (DATA_DIR/DB_PATH/MEDIA_DIR, на
     которые ссылаются все db-функции). init_db здесь НЕ вызывается: тест делает
     это сам (тест миграции сначала указывает на скопированную прод-БД).
     """
@@ -34,5 +34,5 @@ def temp_db(tmp_path, monkeypatch):
     data_dir.mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(db, "DATA_DIR", data_dir)
     monkeypatch.setattr(db, "MEDIA_DIR", data_dir / "media")
-    monkeypatch.setattr(db, "DB_PATH", data_dir / "familytree.db")
+    monkeypatch.setattr(db, "DB_PATH", data_dir / "kinledger.db")
     return db

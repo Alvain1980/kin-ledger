@@ -1,7 +1,7 @@
 """Security раздачи медиа (P0-1, 23.12.2026): path traversal в /media/{path:path}.
 
 До фикса маршрут резолвил кандидата от DATA_DIR (safe_data_file("media/" + path)):
-/media/%2E%2E/token и /media/..%2Ffamilytree.db читали ЛЮБОЙ файл под data/
+/media/%2E%2E/token и /media/..%2F<файл БД> читали ЛЮБОЙ файл под data/
 (токен доступа, SQLite-БД). Фикс — safe_media_file: финальный resolved-путь
 обязан лежать строго внутри MEDIA_DIR (symlink, ведущий наружу, тоже отклоняется).
 
@@ -27,7 +27,7 @@ def media_env(temp_db, monkeypatch):
     """Temp БД + человек + файлы под media/ + TestClient с токеном.
 
     api.py держит собственные ссылки на DATA_DIR/MEDIA_DIR (импорт из config),
-    а фикстура temp_db патчит только familytree.db — указываем ссылки api-модуля
+    а фикстура temp_db патчит только kinledger.db — указываем ссылки api-модуля
     на временный data-каталог, иначе serve_media смотрел бы в прод data/.
     """
     db = temp_db
@@ -84,11 +84,32 @@ def test_media_traversal_dotdot_token_404(media_env):
 
 
 def test_media_traversal_encoded_slash_db_404(media_env):
-    """/media/..%2Ffamilytree.db → 404 (до фикса: 200 с телом SQLite-БД)."""
+    """/media/..%2Fkinledger.db → 404 (до фикса: 200 с телом SQLite-БД).
+
+    Имя файла БД переименовано 24.12.2026 (familytree.db → kinledger.db);
+    traversal-гейт от имени файла не зависит, но проверка следует актуальному
+    имени. Legacy-имя покрыто отдельным тестом ниже.
+    """
     client, headers, _env = media_env
-    r = client.get("/media/..%2Ffamilytree.db", headers=headers)
+    r = client.get("/media/..%2Fkinledger.db", headers=headers)
     assert r.status_code == 404, r.text
     assert b"SQLite format 3" not in r.content, "заголовок БД не должен протекать"
+
+
+def test_media_traversal_legacy_db_name_404(media_env):
+    """Legacy-имя familytree.db тоже недоступно через traversal (rename 24.12.2026).
+
+    Файл-заглушка с заголовком SQLite под data/: файл старой установки (до
+    авто-переименования) не должен становиться читаемым через
+    /media/..%2Ffamilytree.db — гейт safe_media_file режет ЛЮБОЙ выход за
+    MEDIA_DIR, независимо от имени файла.
+    """
+    client, headers, env = media_env
+    legacy = env["data_dir"] / "familytree.db"
+    legacy.write_bytes(b"SQLite format 3\x00LEGACY-DB-CONTENT")
+    r = client.get("/media/..%2Ffamilytree.db", headers=headers)
+    assert r.status_code == 404, r.text
+    assert b"LEGACY-DB-CONTENT" not in r.content, "тело legacy-БД протекло"
 
 
 def test_media_symlink_outside_404(media_env):

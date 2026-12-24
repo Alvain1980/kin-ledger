@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any, Iterator, Optional
 
-from .config import DATA_DIR, DB_PATH, MEDIA_DIR
+from .config import DATA_DIR, DB_PATH, LEGACY_DB_NAME, MEDIA_DIR
 from .name_parser import join_person_name, parse_person_name
 
 SCHEMA = """
@@ -150,6 +150,43 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _rename_legacy_db() -> None:
+    """Legacy-авто rename файла БД familytree.db → kinledger.db (24.12.2026).
+
+    Сценарий апгрейда существующей установки (v0.1.0–0.2.0): в DATA_DIR лежит
+    старый familytree.db, актуального kinledger.db НЕТ — переименовываем старый
+    файл, данные сохраняются. Вызывается из init_db до первого sqlite3.connect.
+    Если есть ОБА файла — используется kinledger.db, старый НЕ трогается и НЕ
+    удаляется. WAL-спутники (-wal/-shm) переименовываются следом best-effort:
+    WAL привязан к имени файла БД, иначе нечекпоинтные транзакции после аварии
+    потерялись бы при открытии БД под новым именем.
+    """
+    legacy = DATA_DIR / LEGACY_DB_NAME
+    if DB_PATH.exists() or not legacy.is_file():
+        return
+    try:
+        legacy.rename(DB_PATH)
+    except OSError as exc:
+        print(
+            f"[Kin Ledger] WARNING: не удалось переименовать legacy-БД "
+            f"{legacy} -> {DB_PATH} ({exc}); файл БД не переименован.",
+            flush=True,
+        )
+        return
+    for suffix in ("-wal", "-shm"):
+        src = legacy.with_name(legacy.name + suffix)
+        if not src.exists():
+            continue
+        try:
+            src.rename(DB_PATH.with_name(DB_PATH.name + suffix))
+        except OSError as exc:
+            print(
+                f"[Kin Ledger] WARNING: не удалось переименовать "
+                f"WAL-спутник {src} ({exc}).",
+                flush=True,
+            )
+
+
 def _connect() -> sqlite3.Connection:
     conn = sqlite3.connect(str(DB_PATH), timeout=10)
     conn.row_factory = sqlite3.Row
@@ -176,6 +213,7 @@ def init_db() -> None:
     """Создаёт каталоги и схему (идемпотентно), мигрирует старые БД."""
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+    _rename_legacy_db()  # до первого connect: familytree.db -> kinledger.db
     with get_db() as conn:
         conn.executescript(SCHEMA)
         _migrate_trees(conn)
@@ -243,7 +281,7 @@ def _migrate_bio_blocks(conn: sqlite3.Connection) -> None:
     backup_dir = DATA_DIR / "backups"
     backup_dir.mkdir(parents=True, exist_ok=True)
     ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    shutil.copy2(DB_PATH, backup_dir / f"familytree.db.pre-bioblocks-{ts}")
+    shutil.copy2(DB_PATH, backup_dir / f"{DB_PATH.name}.pre-bioblocks-{ts}")
     ts_now = now_iso()
     for row in rows:
         conn.execute(
@@ -277,7 +315,7 @@ def _migrate_families(conn: sqlite3.Connection) -> None:
     backup_dir = DATA_DIR / "backups"
     backup_dir.mkdir(parents=True, exist_ok=True)
     ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    shutil.copy2(DB_PATH, backup_dir / f"familytree.db.pre-families-{ts}")
+    shutil.copy2(DB_PATH, backup_dir / f"{DB_PATH.name}.pre-families-{ts}")
     ts_now = now_iso()
     rows = conn.execute("SELECT person_a, person_b FROM spouse ORDER BY rowid").fetchall()
     for row in rows:

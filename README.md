@@ -223,16 +223,19 @@ header; the `?token=` query works only for `/media/*` (see Security).
 Updating is `git pull` + restart (EXE users: download the new release): then
 proceed as on first run (`python run.py`). User data is not affected by updates.
 
-- **Data is preserved**: the database (`data/familytree.db`) and media
+- **Data is preserved**: the database (`data/kinledger.db`) and media
   (`data/`) live outside git; updates do not touch them. With a custom
-  `KINLEDGER_DATA_DIR` — the same rule applies.
+  `KINLEDGER_DATA_DIR` — the same rule applies. Installations from
+  v0.1.0–0.2.0 upgrade automatically: a legacy `data/familytree.db` is
+  renamed to `kinledger.db` on first start (data preserved); if both files
+  exist, `kinledger.db` is used and the old file is left untouched.
 - **Migrations are applied automatically**: on every start `init_db()` checks
   the schema and applies migrations (new fields, new tables); on an
   already-migrated database it is a no-op. No manual SQL required.
 - **Dependencies**: if `requirements.txt` changed after `git pull`, run
   `pip install -r requirements.txt`.
 - **Backups**: migrations that move data copy the database to
-  `data/backups/` (`familytree.db.pre-<migration-name>-<timestamp>`) before
+  `data/backups/` (`kinledger.db.pre-<migration-name>-<timestamp>`) before
   making changes (e.g., bio → bio_blocks, spouse → families). Additive
   migrations (new columns with DEFAULT) do not create backups — they do not
   destroy data.

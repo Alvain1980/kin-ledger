@@ -12,7 +12,7 @@
 - P1-3 (23.12.2026): явный null в name/role/years PATCH → 422 до записи
   (NULL ломал сериализацию GET /api/tree); gender/photo — легальный null.
 
-Прод-БД (data/familytree.db) не трогается: всё на временной БД (фикстура temp_db
+Прод-БД (data/kinledger.db) не трогается: всё на временной БД (фикстура temp_db
 из conftest). REST-часть — in-process TestClient (паттерн test_families_rest.py),
 MCP-часть — run.py в subprocess на свободном порту (паттерн test_families_mcp.py).
 """

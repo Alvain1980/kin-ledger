@@ -21,7 +21,7 @@ def client(temp_db, monkeypatch):
     """Свежий TestClient + инициализированная БД (конвенция REST-тестов).
 
     api.py держит собственные ссылки на DATA_DIR/MEDIA_DIR (импорт из config),
-    а temp_db патчит только familytree.db — указываем ссылки api-модуля на
+    а temp_db патчит только kinledger.db — указываем ссылки api-модуля на
     временный data-каталог (конвенция test_media_security.py).
     """
     db.init_db()

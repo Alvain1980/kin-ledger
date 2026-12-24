@@ -1,6 +1,6 @@
 """Миграция spouse → families на временной КОПИИ прод-БД + синтетическая старая БД.
 
-Прод (data/familytree.db) читается ТОЛЬКО: копируется в temp через sqlite backup
+Прод (data/kinledger.db) читается ТОЛЬКО: копируется в temp через sqlite backup
 API (согласованный снимок, включая WAL). Прод-БД не пишется.
 """
 
@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-PROD_DB = PROJECT_ROOT / "data" / "familytree.db"
+PROD_DB = PROJECT_ROOT / "data" / "kinledger.db"
 
 
 def _copy_db_readonly(src: Path, dst: Path) -> None:
@@ -82,7 +82,7 @@ def test_migration_on_real_db_copy(temp_db):
 
     # Бэкап pre-families-* создан в temp backups (не в проде).
     backups = db.DATA_DIR / "backups"
-    pre = list(backups.glob("familytree.db.pre-families-*"))
+    pre = list(backups.glob("kinledger.db.pre-families-*"))
     assert pre, f"бэкап не создан в {backups}"
 
     # Повторный init_db идемпотентен: пары не меняются, исключений нет.

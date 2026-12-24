@@ -353,7 +353,11 @@ MCP-сервер «familytree» (FastMCP, mcp SDK) смонтирован в э�
 Инструменты возвращают структурированный JSON-текст.
 
 ## Данные
-- `data/familytree.db` — SQLite (WAL), только метаданные; BLOB нет.
+- `data/kinledger.db` — SQLite (WAL), только метаданные; BLOB нет.
+- Имя файла БД переименовано 24.12.2026: `familytree.db` → `kinledger.db`.
+  Установки v0.1.0–0.2.0: при первой инициализации старый файл автоматически
+  переименовывается (данные сохраняются); если лежат оба — используется
+  `kinledger.db`, старый не трогается и не удаляется.
 - Таблицы: `people` (с `tree_id`), `trees`, `parent_child`, `families`, `media`, `meta`.
   Таблица `spouse` удалена 18.12.2026 (идемпотентная миграция spouse→families
   с бэкапом в `data/backups/`).
@@ -408,7 +412,7 @@ MCP-сервер «familytree» (FastMCP, mcp SDK) смонтирован в э�
 При инициализации БД: создаётся таблица `bio_blocks`; для каждого человека с
 `bio != ''` и нулём блоков создаётся блок `category=legacy, ord=0, text=<bio
 дословно>`, затем `people.bio` обнуляется. До первого мигрирующего запуска
-копия `data/familytree.db` сохраняется в `data/backups/familytree.db.pre-bioblocks-<ts>`.
+копия `data/kinledger.db` сохраняется в `data/backups/kinledger.db.pre-bioblocks-<ts>`.
 Повторные запуски — no-op.
 
 ### Паритет

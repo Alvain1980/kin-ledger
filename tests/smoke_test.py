@@ -193,7 +193,7 @@ def test_rest(client: httpx.Client) -> None:
 
     # 3d. демо-сид не сеет медиа (правило 11 + публичный снапшот: assets/
     #     исключены): у всех 13 человек в дереве медиа 0 и в БД нет строк media.
-    db_conn = sqlite3.connect(str(DATA_DIR / "familytree.db"), timeout=10)
+    db_conn = sqlite3.connect(str(DATA_DIR / "kinledger.db"), timeout=10)
     db_conn.row_factory = sqlite3.Row
     try:
         media_count = db_conn.execute("SELECT COUNT(*) AS n FROM media").fetchone()["n"]
@@ -372,7 +372,7 @@ def test_rest(client: httpx.Client) -> None:
     # 10b. Битая meta (M3): сохраняем невалидное значение + незнакомый ключ
     #     прямо в БД; GET обязан вернуть дефолты для битых полей, проигнорировать
     #     незнакомый ключ и не упасть.
-    db_path = DATA_DIR / "familytree.db"
+    db_path = DATA_DIR / "kinledger.db"
     broken = json.dumps({"circle_size": "abc", "nope": 1})
     meta_conn = sqlite3.connect(str(db_path), timeout=10)
     try:

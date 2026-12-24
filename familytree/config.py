@@ -44,7 +44,12 @@ def _env(name: str, default: str = "") -> str:
 DATA_DIR: Path = Path(_env("DATA_DIR", str(PROJECT_ROOT / "data"))).resolve()
 
 MEDIA_DIR: Path = DATA_DIR / "media"
-DB_PATH: Path = DATA_DIR / "familytree.db"
+# Имя файла БД переименовано 24.12.2026 (familytree.db → kinledger.db).
+# Установки v0.1.0–0.2.0 хранят данные в <DATA_DIR>/familytree.db: db.py при
+# первой инициализации переименовывает legacy-файл в актуальное имя
+# (LEGACY_DB_NAME), данные сохраняются (см. _rename_legacy_db).
+DB_PATH: Path = DATA_DIR / "kinledger.db"
+LEGACY_DB_NAME = "familytree.db"
 TOKEN_FILE: Path = DATA_DIR / "token"
 FRONTEND_DIR: Path = PROJECT_ROOT / "frontend-react" / "dist"
 

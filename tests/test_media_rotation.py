@@ -1,7 +1,7 @@
 """Ручной поворот фото (дельта 20.12.2026): миграция колонки media.rotation,
 round-trip update_media_row, PATCH-валидация/нормализация, MCP-параметр rotation.
 
-Прод-БД (data/familytree.db) не трогается: всё на временной БД (фикстура temp_db
+Прод-БД (data/kinledger.db) не трогается: всё на временной БД (фикстура temp_db
 из conftest — monkeypatch DATA_DIR/DB_PATH/MEDIA_DIR).
 """
 

@@ -40,7 +40,7 @@
 | MCP-прокси | `familytree_mcp/mcp_supervisor.py` | stdio-supervisor для opencode: lifecycle `backend_start/status/stop` + прокси инструментов |
 | Desktop EXE | `exe_launcher.py`, `build_exe.py`, `KinLedger.spec`, `version_info.txt` | PyInstaller EXE (порт 8888 из `KINLEDGER.ini`): pywebview-окно + browser-fallback при сбое GUI (W8) + graceful exit (W9); single-instance мьютекс (W5); приёмочный гейт `scripts/ci_smoke.py` (CI: `.github/workflows/ci-smoke.yml`) |
 | Фронт (текущий) | `frontend-react/` | React 19, Vite, TypeScript; граф — **mermaid** |
-| Данные | `data/` (`familytree.db`, `media/<person_id>/`) | создаётся при первом запуске; в git не попадает |
+| Данные | `data/` (`kinledger.db`, `media/<person_id>/`) | создаётся при первом запуске; в git не попадает; legacy `familytree.db` переименовывается в `kinledger.db` при инициализации |
 | Тесты | `tests/` (бэкенд pytest + smoke), `frontend-react/tests/` (юнит), `frontend-react/tests/qa/` и `tests/qa/` (QA-гейты) | см. §5 |
 
 **Фиксированный стек**:
@@ -55,7 +55,7 @@ opencode ──stdio──> familytree_mcp/mcp_supervisor.py ──> familytree/
                                                               ▼
 браузер / frontend-react ──HTTP──> familytree/app.py (FastAPI, :8770)
    (vite-dev [::1]:5173,                  │
-    прокси /api /media -> :8770)          ├──> familytree/db.py (SQLite data/familytree.db)
+    прокси /api /media -> :8770)          ├──> familytree/db.py (SQLite data/kinledger.db)
                                           └──> data/media/<person_id>/ (файлы)
 ```
 
