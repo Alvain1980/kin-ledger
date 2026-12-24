@@ -366,6 +366,9 @@ MCP-сервер «familytree» (FastMCP, mcp SDK) смонтирован в э�
 - Авто-сид демо-семьи «Ивановы — Кузнецовы» (14 человек) при первом
   запуске на пустой БД; сид создаёт дефолтное дерево и сажает в него людей.
   Пересев: `python -m familytree.seed --reset`.
+- Полный бэкап древа (экспорт/импорт `.kinbackup`) — см. раздел
+  «Бэкап (.kinbackup)» в конце файла; инварианты механизма —
+  PROJECT_KNOWLEDGE §4 (пп. 17–24).
 
 ## Блоки биографии (BioBlock) — дельта 15.12.2026
 
@@ -604,3 +607,80 @@ pywebview **js_api** — не по HTTP: `GET /api/auth/token` при включ
 - **Сценарий:** токен получен → `setToken` и обычная загрузка; нет токена /
   401 → обычный TokenGate с честным хинтом (`tokenHint.ts`, приоритет
   network > file > env; источник — `token_source` из `/api/meta`).
+
+## Бэкап (.kinbackup) — дельта 24.12.2026
+
+Полный бэкап древа: сервис `familytree/backup.py` (эндпоинты `familytree/api.py`,
+десктопный мост `exe_launcher.py`). Формат `.kinbackup` — zip-контейнер:
+`manifest.json` (`app_version`, `exported_at`, `counts {people, families,
+media_files, media_missing}`, `schema_marker`) + снимок базы (`kinledger.db`)
++ каталог `media/` (относительные пути `media/<person_id>/…`). Медиа попадают
+в архив ТОЛЬКО по ссылкам из БД (`media.source_path`, `people.photo`/`photo_alt`;
+внешние http(s)-URL отфильтрованы); файлов, отсутствующих на диске, фиксируется
+в `counts.media_missing` — экспорт при этом не падает.
+
+### `GET /api/backup/export` → download `.kinbackup`
+
+Ответ — zip-архив с заголовком
+`Content-Disposition: attachment; filename="KinLedger-backup-<версия>-<дата>.kinbackup"`.
+Снимок БД консистентный (sqlite backup API из свежего соединения — сервер во
+время экспорта может работать, запрос не блокируется). Ошибки: 409
+`{"error": "database is not initialized yet: …"}` — БД не инициализирована;
+401 без токена.
+
+### `POST /api/backup/import` → замена данных
+
+Тело: `{"mode": "archive" | "folder", "path": "<путь>"}`.
+
+- `archive` — `.kinbackup`: version guard (архив новее приложения → 400 с
+  сообщением «обновите приложение»; некорректный/пустой `app_version` → 400)
+  → распаковка с zip-slip guard (абсолютные пути/буквы дисков/`..` → 400)
+  → safety-бэкап текущей БД в `data/backups/kinledger.db.pre-import-<timestamp>`
+  → замена БД НА МЕСТЕ через sqlite backup API (кирпичи Windows-локов обходятся:
+  цель — открытое соединение на `db.DB_PATH`, timeout=10; сервер может работать)
+  → overlay медиа на `data/media/` (те же имена — перезапись; ЛИШНИЕ существующие
+  файлы НЕ удаляются).
+- `folder` — папка существующей установки (v0.1.0–0.2.0 или новее): БД ищется
+  по порядку `<path>/kinledger.db`, `<path>/data/kinledger.db`,
+  `<path>/familytree.db`, `<path>/data/familytree.db` (legacy-имена); источник
+  строго READ-ONLY (открывается только копия БД+спутников `-wal`/`-shm` в temp —
+  даже read-only открытие WAL-БД создало бы файлы в каталоге источника);
+  медиа-каталог источника (рядом с найденной БД или в её `data/`) копируется
+  ЦЕЛИКОМ (overlay на цель).
+
+Ответ 200: `{"people": N, "families": M, "media": K, "needs_restart": true}` —
+после импорта НУЖЕН ПЕРЕЗАПУСК приложения (аддитивные миграции применятся на
+старте). Ошибки: 400 `{"error": "…"}` (BackupError, невалидный mode, пустой
+path, архив новее версии, сбой после бэкапа — в тексте сообщения путь бэкапа);
+401 без токена. `KinLedger.ini`, файл токена и config НЕ трогаются. До создания
+бэкапа текущие данные не уничтожаются; любой сбой ПОСЛЕ бэкапа — понятная
+ошибка с путём бэкапа.
+
+### `POST /api/backup/inspect` → превью без распаковки
+
+Тело: `{"path": "<путь к .kinbackup>"}`. Ответ 200:
+`{"manifest": {…}, "zip_ok": true, "archive": "<путь>"}` — манифест + проверка
+целостности zip (`testzip`, CRC всех файлов) БЕЗ полной распаковки; для превью
+«сейчас N → в архиве M» в UI (текущие counts берутся из `GET /api/tree`:
+люди = `people` + `isolated`, семьи = `families`). Ошибки: 400 (файл не найден,
+не zip, нет `manifest.json`, битый JSON/нет `counts`); 401 без токена.
+
+### Desktop js_api (exe_launcher) — нативные диалоги
+
+EXE-режим: те же операции через `window.pywebview.create_file_dialog`
+(pywebview 6.2.1: SAVE_DIALOG / OPEN_DIALOG / FOLDER_DIALOG). Методы
+`_DesktopJsApi` доступны фронту как `window.pywebview.api.*`:
+
+- `backup_export()` — SAVE-диалог (`*.kinbackup`, `save_filename` =
+  `KinLedger-backup-<версия>-<дата>.kinbackup`) → `build_export` в выбранный
+  путь → `{"ok": true, "path": "…", "manifest": {…}}`;
+- `backup_import_archive()` — OPEN-диалог `*.kinbackup` → `import_from_archive`
+  → `{"ok": true, "people": N, "families": M, "media": K, "needs_restart": true}`;
+- `backup_import_folder()` — FOLDER-диалог → `import_from_folder` → тот же
+  формат.
+
+Ошибки: `{"ok": false, "error": "…"}`; ОТМЕНА ДИАЛОГА —
+`{"ok": false, "cancelled": true}` (НЕ ошибка; UI трактует тихо, без тоста).
+Методы не бросают наружу (контракт `_DesktopJsApi`: ошибки логируются и
+возвращаются dict'ом). `needs_restart` передаётся фронту как есть —
+сообщение о перезапуске показывает UI.

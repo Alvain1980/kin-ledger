@@ -35,7 +35,7 @@
 
 | Компонент | Каталог / файл | Роль |
 |-----------|----------------|------|
-| Бэкенд | `familytree/` (`app.py`, `config.py`, `db.py`, `models.py`, `api.py`, `auth.py`, `mcp_server.py`, `seed.py`), точка входа `run.py` | FastAPI + uvicorn, REST API, SQLite, роздача статики |
+| Бэкенд | `familytree/` (`app.py`, `config.py`, `db.py`, `models.py`, `api.py`, `auth.py`, `mcp_server.py`, `seed.py`, `backup.py`), точка входа `run.py` | FastAPI + uvicorn, REST API, SQLite, роздача статики |
 | MCP-сервер | `familytree/mcp_server.py` | FastMCP, 23 инструмента; монтируется в приложение на `/mcp` (streamable HTTP) |
 | MCP-прокси | `familytree_mcp/mcp_supervisor.py` | stdio-supervisor для opencode: lifecycle `backend_start/status/stop` + прокси инструментов |
 | Desktop EXE | `exe_launcher.py`, `build_exe.py`, `KinLedger.spec`, `version_info.txt` | PyInstaller EXE (порт 8888 из `KINLEDGER.ini`): pywebview-окно + browser-fallback при сбое GUI (W8) + graceful exit (W9); single-instance мьютекс (W5); приёмочный гейт `scripts/ci_smoke.py` (CI: `.github/workflows/ci-smoke.yml`) |
@@ -314,6 +314,14 @@ const ELK_CONFIG = { nodePlacementStrategy: 'LINEAR_SEGMENTS', considerModelOrde
 | 14 | **Специфичность CSS состояний union-узла** | Любое динамическое состояние union-узла требует правила `.mermaid-wrap .node.ftUnion.<state> rect` специфичности (0,4,1): базовое `.mermaid-wrap .node.ftUnion rect` (0,3,1, `app.css` L464) стоит ПОСЛЕ общих правил состояний (`ftCurrent` L416, `ftKin*` L432–452) при той же специфичности (0,3,1) — каскад иначе не даёт состоянию проявиться. Правило `.ftUnion.ftCurrent rect` (L482, якорь выбранной семьи) добавлено фикс-раундом №2; `.ftUnion.ftKin rect` — L472. | `styles/app.css` L416, L464–485 |
 | 15 | **Security-слой: где живёт проверка (21.12.2026)** | Единый bearer-токен (env `KINLEDGER_TOKEN` приоритетен; network-режим + пустой env → автоген в `<DATA_DIR>/token`, переиспользуется; localhost без env → auth выключен). Проверка — `familytree/auth.py`: ASGI-обёртка `wrap_auth` (app.py) стоит СНАРУЖИ FastAPI, 401 вычисляется до роутинга и раньше гейта `mcp_enabled` (403) в `_McpMount` — порядок на /mcp: auth → mcp_gate. **Публичны:** `GET /api/meta` (`{"network_mode", "auth_required", "token_source"}`; token_source — 'env'/'file'/null, источник актуального токена для хинтов TokenGate, значение токена не раскрывается) и статика фронта. **Закрыты:** `/api/*`, `/mcp`, `/media/*`; для медиа токен также через `?token=` (`<img>`/`<iframe>` не несут headers). Фронт: токен в localStorage `familytree:token`, все запросы через `authFetch` (api/token.ts), 401 → TokenGate; `resolveMediaUrl` добавляет `?token=`. Desktop EXE (W10): автологин через js_api-мост (`desktop.ts getDesktopToken` → `_DesktopJsApi.get_token()`), сценарный хинт TokenGate (`tokenHint.ts`: network > file > env). | `familytree/auth.py`, `app.py` (`wrap_auth`, `_make_protected_decider`); `tests/test_auth.py`; `frontend-react/src/api/token.ts`, `src/desktop.ts`, `src/tokenHint.ts` |
 | 16 | **pywebview js_api: гонка готовности + отдельный профиль EXE (W10, 24.12)** | `storage_path=DATA_DIR` → у EXE-окна свой localStorage (токен из браузера недоступен → TokenGate на первом запуске). Готовность js_api: событие `pywebviewready` может выстрелить до подписки фронта, а api инжектится позже → надёжны только fast path + событие + polling `window.pywebview.api` (50 мс); grace 1500 мс (нет `window.pywebview` = браузер), hard-таймаут 5000 мс; промис всегда резолвится. Токен — только in-process (не URL, не консоль, не launcher.log). | `exe_launcher.py` (`_DesktopJsApi`); `frontend-react/src/desktop.ts`; `desktopAuth_test.mjs` |
+| 17 | **Version guard — ДО safety-бэкапа (feat/data-backup, 24.12)** | Импорт архива с `app_version` новее текущей версии отклоняется ДО того, как задеты данные: ни бэкап, ни замена БД не выполняются. Некорректный/пустой `app_version` в манифесте → reject. Архив той же или более ранней версии → импорт (аддитивные миграции поднимут схему на следующем старте). | `backup.py` `_check_version_guard` (вызывается в `import_from_archive` до `_import_common`); `test_backup.py` |
+| 18 | **zip-slip guard при распаковке** | Записи архива с абсолютными путями, буквами дисков или `..` отклоняются (BackupError) ДО распаковки — на диске ничего не появляется. | `backup.py` `_safe_extract`; `test_backup.py` |
+| 19 | **Снимок и замена БД — только через sqlite3 backup API** | Живой сервер держит `kinledger.db` открытым (Windows-локи): снимок берётся из свежего соединения `source.backup(target)`, замена — в открытое соединение на `db.DB_PATH` (timeout=10, `_replace_db`). `os.replace`/rename упал бы с PermissionError — in-place замена не воюет с локами. | `backup.py` `_snapshot_db`, `_replace_db`; тесты `test_backup.py` (round-trip при «живой» БД) |
+| 20 | **Журнал снимка нормализуется в DELETE** | Снимок WAL-БД сохраняет WAL-флаг в заголовке; потребитель без `-wal` хрупкий — после снимка выполняется `PRAGMA journal_mode=DELETE` на снимке. Перед заменой цели — `wal_checkpoint(TRUNCATE)`. | `backup.py` `_snapshot_db`, `_replace_db` |
+| 21 | **Read-only источник — только через копию** | Даже read-only открытие WAL-БД создаёт `-wal`/`-shm` в каталоге источника; folder-import копирует БД+спутники в temp и открывает только копию — каталог источника остаётся байт-в-байт целым (проверяется снапшотом в тестах). | `backup.py` (folder import); `test_backup_api.py` (WAL-источник) |
+| 22 | **Пути — только через модульные атрибуты db** | `backup.py` читает `db.DB_PATH`/`db.DATA_DIR`/`db.MEDIA_DIR` в рантайме (не from-import копии): фикстура `temp_db` патчит именно эти атрибуты модуля `db` — иначе тесты не изолируются. Правило действует для всего кода, работающего с путями БД. | `backup.py`; `tests/conftest.py` (`temp_db`) |
+| 23 | **Медиа в архив — только по ссылкам БД** | Включаются лишь файлы, на которые есть ссылки: `media.source_path` + `people.photo`/`photo_alt` (внешние http(s)-URL отфильтрованы); строгий резолв внутри `db.MEDIA_DIR`. Файлов нет на диске → в `counts.media_missing`, экспорт НЕ падает. При импорте лишние файлы в цели не удаляются (overlay). | `backup.py` `_media_references`, `_overlay_dir` |
+| 24 | **Схема-маркер архива — отпечаток sqlite_master, не user_version** | `db.py` не ставит `user_version` (всегда 0), миграции аддитивные — маркером служит отпечаток списка таблиц и колонок people/families/media (`sqlite_master` + `PRAGMA table_info`). При импорте маркер информационный: guard по `app_version`, схема догоняет миграциями на рестарте. | `backup.py` `_schema_marker` |
 
 ---
 
@@ -321,12 +329,12 @@ const ELK_CONFIG = { nodePlacementStrategy: 'LINEAR_SEGMENTS', considerModelOrde
 
 ### 5.1. Юнит-тесты (без сервера и браузера)
 
-Лежат в `frontend-react/tests/*_test.mjs` — **14 файлов**. Запуск (Node ≥ 23.6 — type stripping
+Лежат в `frontend-react/tests/*_test.mjs` — **15 файлов**. Запуск (Node ≥ 23.6 — type stripping
 для .ts; в `package.json` скрипта `test` нет):
 
 ```bash
 cd frontend-react
-node --test tests/*_test.mjs     # все файлы разом; на 24.12.2026 — 14/14 зелёные
+node --test tests/*_test.mjs     # все файлы разом; на 24.12.2026 — 15/15 зелёные
 node tests/<name>.mjs            # либо по одному файлу
 ```
 
@@ -346,6 +354,7 @@ node tests/<name>.mjs            # либо по одному файлу
 | `token_test.mjs` | security-слой фронта (`api/token.ts` + `resolveMediaUrl`/`isInlinePdf` из `api/media.ts`): Bearer-заголовок, 401 → clearToken + событие, один ретрай при гонке ротации, `?token=` для медиа (дельта 21.12–22.12) |
 | `desktopAuth_test.mjs` | мост desktop-автологина (`desktop.ts`): fast path, null/throw, гонка `pywebviewready`, grace/hard-таймауты, пустая строка, Node без window (W10) |
 | `tokenHint_test.mjs` | сценарный хинт TokenGate (`tokenHint.ts` + i18n ru/en): приоритет network > file > env > нейтральный, честность про env (W10) |
+| `backup_test.mjs` | клиент бэкапа (`backupClient.ts`): парсинг имени из Content-Disposition, treeCounts (people+isolated), desktop-детект backup-методов (`desktop.ts`), i18n-ключи settings.data* (ru/en, паритет плейсхолдеров), wiring секции «Данные» (feat/data-backup, 24.12) |
 
 Тесты эпохи React Flow (`side_test`, `layout_test`, `adapter_test`, `degenerate_layout_test`,
 `place_test` во `frontend-react/tests/` и legacy `tests/layout_test.mjs`) удалены вместе с RF
@@ -354,7 +363,9 @@ node tests/<name>.mjs            # либо по одному файлу
 Бэкенд-юнит (pytest, `tests/`): `test_names_migration.py` — регрессии ФИО-дельты 20.12 (включая
 note-only legacy-имя «(урожд. X)» без тела: парсер сохраняет хвост в `name_note`, фикс-раунд №2;
 в живой БД note-only записей нет), `test_families_migration.py`, `test_families_rest.py`,
-`test_families_mcp.py`, `test_media_rotation.py`.
+`test_families_mcp.py`, `test_media_rotation.py`; волна feat/data-backup (24.12): `test_db_rename.py`
+(legacy-переименование БД), `test_backup.py` (сервис экспорта/импорта, version guard, zip-slip,
+safety-бэкап), `test_backup_api.py` (HTTP-эндпоинты /api/backup/*, auth-401, read-only источник).
 
 ### 5.2. Smoke-тест бэкенда
 

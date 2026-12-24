@@ -106,7 +106,11 @@ manually; to re-seed later: `python -m familytree.seed --reset`.
   document scans) with rotation and fullscreen viewing.
 - **Themes and settings** — dark (Night, the default) and light (Day) themes,
   font choice, font size, node (circle) size and background texture — all in
-  the settings drawer: Appearance / Language / Integration / About.
+  the settings drawer: Appearance / Language / Integration / Data / About.
+- **Backup and restore** — full-tree export to a single `.kinbackup` archive
+  and import from an archive or an old-version folder (Settings → Data); a
+  safety backup of the current database is created automatically before any
+  import (see [Backup and restore](#backup-and-restore)).
 - **Two languages out of the box** — Russian by default, English included;
   new languages are plain resource files (see [Adding a language](#adding-a-language)).
 - **AI integration** — an MCP server on `/mcp` (streamable HTTP) with 23 tools
@@ -141,13 +145,15 @@ kin-ledger/
     seed.py                 # synthetic demo family (auto-seed on empty DB)
     ui_settings.py          # UI settings (meta key ui.settings)
     config.py               # paths and port (default 8770)
+    backup.py               # .kinbackup export/import service (wave feat/data-backup)
   familytree_mcp/
     mcp_supervisor.py       # stdio supervisor proxy for MCP clients
   frontend-react/
     src/
       App.tsx               # top bar, Graph ↔ Data switch, toasts
       mermaidGraph.ts       # tree graph construction in mermaid
-      desktop.ts            # pywebview js_api bridge: desktop token auto-login (W10)
+      desktop.ts            # pywebview js_api bridge: desktop token auto-login (W10) + backup dialogs
+      backupClient.ts       # backup HTTP layer (export/import/inspect) + pure helpers
       tokenHint.ts          # TokenGate hint scenarios (network/file/env)
       layout/               # generation rows (couples on one level)
       components/           # MermaidGraph, PersonFeed, drawers, dialogs
@@ -241,6 +247,31 @@ proceed as on first run (`python run.py`). User data is not affected by updates.
   destroy data.
 - **Downgrade-safe**: all migrations are additive; an older version of the app
   ignores new columns and keeps working on the same database.
+
+## Backup and restore
+
+- **Format** — a single `.kinbackup` zip archive: `manifest.json`
+  (`app_version`, `exported_at`, counts of people/families/media files and
+  the `media_missing` list), a consistent database snapshot and the `media/`
+  folder. Only media files referenced by the database are included; files
+  missing on disk are recorded in `counts.media_missing` (they are not added
+  to the archive, and the export does not fail).
+- **Export** — Settings → Data → Export: the Web UI downloads
+  `KinLedger-backup-<version>-<date>.kinbackup`; the desktop app offers a
+  native SAVE dialog. The export never blocks the running server — the
+  database is snapshotted through the sqlite backup API.
+- **Import** — two sources: a `.kinbackup` archive, or a folder of an older
+  version (the database is searched as `kinledger.db` / legacy
+  `familytree.db` in the folder and in its `data/` subfolder; the source is
+  kept strictly read-only). Import **replaces** the current data; before the
+  replacement the server automatically creates a safety backup of the current
+  database in `data/backups/kinledger.db.pre-import-<timestamp>`. Version
+  guard: an archive from a newer app version is rejected with a clear
+  message; the same or an older version imports (additive migrations catch
+  up on the next start). A restart is required after import. Extra media
+  files in the target are kept.
+- **Desktop** — the same operations through native SAVE/OPEN/FOLDER dialogs
+  (pywebview js_api); cancelling a dialog is a silent no-op, not an error.
 
 ## Security
 

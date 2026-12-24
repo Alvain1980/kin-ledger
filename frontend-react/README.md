@@ -56,7 +56,9 @@ frontend-react/
     mermaidGraph.ts     # построение графа древа в mermaid (TD/LR)
     layout/generations.ts  # поколенческие ряды (родители пары на одном уровне)
     viewPrefs.ts        # персист вида/темы в localStorage (ft.view)
-    desktop.ts          # js_api-мост pywebview: автологин токена в desktop (W10)
+    desktop.ts          # js_api-мост pywebview: автологин токена в desktop (W10) + backup-детект
+    backupClient.ts     # HTTP-слой бэкапа (browserExport/browserInspect/browserImport)
+                        #   + чистые хелперы parseDownloadFilename/treeCounts/triggerBlobDownload
     tokenHint.ts        # сценарный хинт TokenGate: network/file/env (W10)
     plural.ts, bioCategories.ts, mediaNav.ts, search-хелперы
     api/                # типы DTO + клиенты (trees, people, media)
@@ -85,6 +87,30 @@ QA-скрипты (`tests/qa/`, Playwright) требуют собранного 
 ```bash
 cd tests/qa && npm ci
 ```
+
+## Бэкап: клиент и конвенции (feat/data-backup)
+
+- **`src/backupClient.ts`** — браузерный HTTP-слой бэкапа: все запросы к
+  `/api/backup/*` идут через `authFetch` (bearer-токен, 401 → TokenGate):
+  `browserExport` (GET export → `{filename, blob}`; имя файла парсится из
+  заголовка Content-Disposition с приоритетом RFC 5987), `browserInspect`
+  (превью архива), `browserImport` (замена данных). Чистые хелперы (без
+  window/fetch/document — тестируемы под Node):
+  `parseDownloadFilename`, `treeCounts` (люди = `people` + `isolated` —
+  эндпоинта `GET /api/people` нет), `triggerBlobDownload` (anchor-скачивание,
+  no-op вне браузера).
+- **`src/desktop.ts`** — `getDesktopBackupApi()`: детект backup-методов
+  js_api тем же W10-паттерном `window.pywebview` (null в браузере, до
+  инжекта api или без методов); desktop-путь использует нативные
+  SAVE/OPEN/FOLDER-диалоги ланчера (`backup_export` /
+  `backup_import_archive` / `backup_import_folder`).
+- **Конвенция .ts-импортов**: в файлах, которые импортируются .mjs-тестами
+  через Node type-stripping, импорты — с явным расширением `.ts`
+  (`import ... from './api/token.ts'`, как в `i18n/index.ts` →
+  `./plurals.ts`); Vite/tsc это тоже принимают, но голый Node — нет.
+- **Тест**: `tests/backup_test.mjs` — парсинг имён файлов, treeCounts,
+  матрица desktop-детекта, i18n-ключи `settings.data*` (ru/en + паритет
+  плейсхолдеров), wiring секции «Данные» в SettingsDrawer.
 
 ## Замечания по mermaid v12
 
