@@ -5,6 +5,18 @@ All notable changes to **Kin Ledger** («Родовое») are documented in thi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.2] - 2026-12-24
+
+### Fixed
+
+- **Desktop launch**: renamed the `window` attribute of the pywebview
+  JS-API bridge to `_window`. pywebview 6.2.1 recursively introspects
+  public non-callable attributes of the js_api object; the public
+  window reference led the traversal into WebView2 COM properties and
+  produced a `RecursionError` flood in the console on every desktop
+  launch (found by the v0.2.1 release EXE smoke; browser and server
+  modes were unaffected). Added an introspection regression test.
+
 ## [0.2.1] - 2026-12-24
 
 ### Added

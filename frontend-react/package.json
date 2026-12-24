@@ -1,7 +1,7 @@
 {
   "name": "familytree-frontend-react",
   "private": true,
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Kin Ledger frontend: React 19 + Vite, mermaid-граф семейного древа, i18n RU/EN",
   "type": "module",
   "scripts": {
