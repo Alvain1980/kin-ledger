@@ -21,6 +21,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `data/media/` without deleting extra files. Additionally: import from a
   folder of an existing installation (v0.1.0–0.2.0, including the legacy
   `familytree.db` name) with the source kept strictly read-only.
+- **Backup endpoints and desktop dialogs**: REST `GET /api/backup/export`
+  (download of a `.kinbackup` archive), `POST /api/backup/import`
+  (`mode: archive|folder`, same version guard and safety backup) and
+  `POST /api/backup/inspect` (counts preview for the import confirmation)
+  — all under the existing single bearer token; in desktop mode, native
+  SAVE/OPEN/FOLDER dialogs via `window.pywebview.create_file_dialog`
+  (`backup_export` / `backup_import_archive` / `backup_import_folder`
+  js_api methods returning `{"ok": ...}` dicts).
 
 ### Changed
 

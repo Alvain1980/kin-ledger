@@ -93,6 +93,7 @@ import socket
 import sys
 import time
 import traceback
+from pathlib import Path
 import urllib.error
 import urllib.request
 import webbrowser
@@ -282,7 +283,7 @@ import threading
 
 import uvicorn
 
-from familytree import config
+from familytree import backup, config
 from familytree.app import app
 
 
@@ -469,7 +470,16 @@ class _DesktopJsApi:
     значение живёт только в памяти страницы и её профиле localStorage.
 
     Методы НЕ бросают наружу: любая ошибка → None, фронт покажет TokenGate.
+
+    Backup-методы (feat/data-backup, пункт B): экспорт/импорт через нативные
+    диалоги pywebview (SAVE/OPEN/FOLDER); контракт тот же — методы не бросают
+    наружу, результат — dict {"ok": ...} (ошибка → {"ok": False, "error": ...},
+    отмена диалога → {"ok": False, "cancelled": True}).
     """
+
+    # Нативные диалоги (backup, пункт B): create_file_dialog вызывается на
+    # объекте окна — run_desktop_window прикрепит окно после create_window.
+    window = None
 
     def get_token(self) -> str | None:
         """Актуальный токен сервера; None — если токена нет или ошибка.
@@ -483,6 +493,89 @@ class _DesktopJsApi:
             return token
         except Exception:
             return None
+
+    # -- backup (feat/data-backup, пункт B): нативные диалоги pywebview + сервис backup --
+    # pywebview 6.2.1: create_file_dialog(dialog_type, directory, allow_multiple,
+    # save_filename, file_types) — возвращает выбранный путь (str), список
+    # (allow_multiple=True) или None при отмене диалога пользователем.
+
+    def _pick_path(self, dialog_type, **kwargs):
+        """Открыть нативный диалог; пустой результат → None (отмена пользователем)."""
+        if self.window is None:
+            raise RuntimeError("desktop window is not ready")
+        result = self.window.create_file_dialog(dialog_type, **kwargs)
+        if not result:
+            return None
+        if isinstance(result, (list, tuple)):
+            result = result[0]
+        return str(result) if result else None
+
+    def backup_export(self) -> dict:
+        """Экспорт древа: SAVE-диалог → build_export в выбранный файл.
+
+        Успех: {"ok": True, "path": ..., "manifest": {...}};
+        отмена: {"ok": False, "cancelled": True};
+        ошибка: {"ok": False, "error": "..."} (метод не бросает — контракт класса).
+        """
+        try:
+            import webview
+
+            dest = self._pick_path(
+                webview.SAVE_DIALOG,
+                directory=DATA_DIR,
+                save_filename=backup.default_archive_name(),
+                file_types=[("Kin Ledger backup", "*.kinbackup")],
+            )
+            if dest is None:
+                return {"ok": False, "cancelled": True}
+            manifest = backup.build_export(Path(dest))
+            return {"ok": True, "path": dest, "manifest": manifest}
+        except Exception as exc:
+            _log(f"[Kin Ledger] backup export failed: {exc!r}")
+            return {"ok": False, "error": str(exc)}
+
+    def backup_import_archive(self) -> dict:
+        """Импорт .kinbackup: OPEN-диалог → import_from_archive (замена данных).
+
+        Результат той же формы, что у сервиса: {"ok": True, "people": ...,
+        "families": ..., "media": ..., "needs_restart": True} или {"ok": False, ...}.
+        """
+        try:
+            import webview
+
+            dest = self._pick_path(
+                webview.OPEN_DIALOG,
+                directory=DATA_DIR,
+                file_types=[("Kin Ledger backup", "*.kinbackup")],
+            )
+            if dest is None:
+                return {"ok": False, "cancelled": True}
+            result = backup.import_from_archive(Path(dest))
+            return {"ok": True, **result}
+        except Exception as exc:
+            _log(f"[Kin Ledger] backup import (archive) failed: {exc!r}")
+            return {"ok": False, "error": str(exc)}
+
+    def backup_import_folder(self) -> dict:
+        """Импорт из папки старой установки: FOLDER-диалог → import_from_folder.
+
+        Источник read-only (старая установка не изменяется); форма результата
+        та же, что у backup_import_archive.
+        """
+        try:
+            import webview
+
+            dest = self._pick_path(
+                webview.FOLDER_DIALOG,
+                directory=DATA_DIR,
+            )
+            if dest is None:
+                return {"ok": False, "cancelled": True}
+            result = backup.import_from_folder(Path(dest))
+            return {"ok": True, **result}
+        except Exception as exc:
+            _log(f"[Kin Ledger] backup import (folder) failed: {exc!r}")
+            return {"ok": False, "error": str(exc)}
 
 
 def run_desktop_window(url: str, server, thread) -> bool:
@@ -522,14 +615,18 @@ def run_desktop_window(url: str, server, thread) -> bool:
         import webview  # ленивый импорт: GUI нужен только в оконном режиме
 
         storage_path = os.path.join(DATA_DIR, STORAGE_DIR_NAME)
+        js_api = _DesktopJsApi()
         window = webview.create_window(
             WINDOW_TITLE,
             url,
             width=WINDOW_WIDTH,
             height=WINDOW_HEIGHT,
             min_size=WINDOW_MIN_SIZE,
-            js_api=_DesktopJsApi(),
+            js_api=js_api,
         )
+        # Нативные backup-диалоги (пункт B): create_file_dialog вызывается на
+        # объекте окна — прикрепляем окно к api после создания.
+        js_api.window = window
 
         stop_watch = threading.Event()
 

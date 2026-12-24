@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import re
+import tempfile
 import uuid
 from pathlib import Path
 from typing import Any, Optional
@@ -13,12 +14,13 @@ from typing import Any, Optional
 from fastapi import APIRouter, FastAPI, File, Form, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ValidationError
+from starlette.background import BackgroundTask
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from fastapi import Request
 from fastapi.exceptions import RequestValidationError
 from starlette.staticfiles import StaticFiles
 
-from . import config, db, ui_settings
+from . import backup, config, db, ui_settings
 from .config import DATA_DIR, FRONTEND_DIR, MEDIA_DIR
 from .models import (
     BioBlock,
@@ -952,7 +954,99 @@ def serve_media(path: str):
     return FileResponse(str(f))
 
 
-# ------------------------------------------------- корень: frontend/статика
+# ------------------------------------------------- backup (feat/data-backup)
+
+class BackupImportBody(BaseModel):
+    """Тело POST /api/backup/import: режим + путь к источнику."""
+
+    mode: str = ""
+    path: str = ""
+
+
+class BackupInspectBody(BaseModel):
+    """Тело POST /api/backup/inspect: путь к .kinbackup-архиву."""
+
+    path: str = ""
+
+
+def _unlink_quiet(path: Path) -> None:
+    """Best-effort удаление временного файла экспорта (BackgroundTask).
+
+    Ошибка удаления не роняет ответ: файл уже отправлен, временный
+    .kinbackup останется максимум до конца сессии сервера.
+    """
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+@router.get("/api/backup/export")
+def backup_export() -> FileResponse:
+    """Экспорт всего древа в .kinbackup (download).
+
+    Консистентный снимок БД — через sqlite backup API (сервер может работать
+    во время экспорта), медиа — только по ссылкам в БД; отсутствующие файлы
+    фиксируются в манифесте (manifest.counts.media_missing). Временный файл
+    удаляется после отправки ответа (BackgroundTask).
+    """
+    if not db.DB_PATH.is_file():
+        raise ApiError(409, "database is not initialized yet")
+    fd, tmp_name = tempfile.mkstemp(suffix=".kinbackup", prefix="kinledger-export-")
+    os.close(fd)
+    tmp = Path(tmp_name)
+    try:
+        backup.build_export(tmp)
+    except backup.BackupError as exc:
+        tmp.unlink(missing_ok=True)
+        raise ApiError(400, str(exc))
+    return FileResponse(
+        tmp,
+        media_type="application/zip",
+        filename=backup.default_archive_name(),
+        background=BackgroundTask(_unlink_quiet, tmp),
+    )
+
+
+@router.post("/api/backup/import")
+def backup_import(body: BackupImportBody) -> dict[str, Any]:
+    """Импорт данных (замена текущих) из архива или папки старой установки.
+
+    mode='archive' — путь к .kinbackup; mode='folder' — путь к каталогу
+    старой установки (поиск kinledger.db/familytree.db, источник read-only).
+    Перед заменой создаётся safety-бэкап текущей БД
+    (DATA_DIR/backups/kinledger.db.pre-import-<ts>). Ответ содержит
+    needs_restart=true — сообщение о рестарте показывает UI (пункт C).
+    """
+    mode = (body.mode or "").strip()
+    path = (body.path or "").strip()
+    if not path:
+        raise ApiError(400, "path is empty")
+    if mode == "archive":
+        service = backup.import_from_archive
+    elif mode == "folder":
+        service = backup.import_from_folder
+    else:
+        raise ApiError(400, f"unknown mode: {mode!r} (expected 'archive' or 'folder')")
+    try:
+        return service(Path(path).expanduser())
+    except backup.BackupError as exc:
+        raise ApiError(400, str(exc))
+
+
+@router.post("/api/backup/inspect")
+def backup_inspect(body: BackupInspectBody) -> dict[str, Any]:
+    """Превью .kinbackup без полной распаковки (манифест + проверка zip).
+
+    Для подтверждения импорта в UI: counts «сейчас N → в архиве M».
+    """
+    path = (body.path or "").strip()
+    if not path:
+        raise ApiError(400, "path is empty")
+    try:
+        return backup.inspect_archive(Path(path).expanduser())
+    except backup.BackupError as exc:
+        raise ApiError(400, str(exc))# ------------------------------------------------- корень: frontend/статика
 
 class _NoCacheStaticFiles(StaticFiles):
     """Статика с принудительной ревалидацией: Cache-Control: no-cache.
