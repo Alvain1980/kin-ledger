@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import importlib
 import os
+import re
 import sys
 import tempfile
 import threading
@@ -644,3 +645,85 @@ def test_desktop_window_attached_privately(launcher, monkeypatch):
             f"публичный не-callable атрибут js_api {name!r}: pywebview "
             "get_functions уйдёт в рекурсию по нему (EXE-смоук 0.2.1)"
         )
+
+
+# ---------------------------------------------------------------------------
+# file_types нативных диалогов: строки 'desc (*.ext)', НЕ кортежи
+# (баг владельца 0.2.2: create_file_dialog падал на tuple)
+# ---------------------------------------------------------------------------
+
+
+def _fake_webview_dialog_module(monkeypatch, picked=None):
+    """Мок-модуль webview: create_window сохраняет js_api; окно пишет каждый
+    create_file_dialog (dialog_type, kwargs) в captured["window_calls"].
+
+    picked — значение, возвращаемое create_file_dialog (None = пользователь
+    отменил диалог). Диалоги экспорта/импорта зовут create_file_dialog на
+    ОБЪЕКТЕ окна (api._window), поэтому запись ведётся на фейковом окне.
+    """
+    captured: dict = {"js_api": None, "window_calls": []}
+    module = types.ModuleType("webview")
+    module.OPEN_DIALOG = 3
+    module.SAVE_DIALOG = 4
+    module.FOLDER_DIALOG = 5
+
+    class _FakeWin:
+        def create_file_dialog(self, dialog_type, **kwargs):
+            captured["window_calls"].append((dialog_type, kwargs))
+            return picked
+
+        def destroy(self) -> None:
+            pass
+
+    def create_window(*args, **kwargs):
+        captured["js_api"] = kwargs.get("js_api")
+        return _FakeWin()
+
+    module.create_window = create_window
+    module.start = lambda *args, **kwargs: None
+    monkeypatch.setitem(sys.modules, "webview", module)
+    return captured
+
+
+def test_dialog_file_types_are_parseable_strings(launcher, monkeypatch):
+    """file_types нативных диалогов — список СТРОК формата 'desc (*.ext)'.
+
+    pywebview 6.2.1 create_file_dialog парсит каждый элемент file_types
+    через webview.util.parse_file_type (regex по СТРОКЕ); КОРТЕЖ
+    ('Kin Ledger backup', '*.kinbackup') ронял диалог с
+    TypeError: expected string or bytes-like object, got 'tuple' — баг
+    владельца 0.2.2 (красный тост на кнопке «Экспорт» EXE). Тест реплицирует
+    regex parse_file_type БЕЗ импорта pywebview (на dev-машине его нет,
+    #2224); на старом коде (кортежи) тест падал бы.
+    """
+    captured = _fake_webview_dialog_module(monkeypatch, picked="C:\\out\\x.kinbackup")
+
+    launcher.run_desktop_window("http://x", _FakeServer(), _FakeThread())
+    api = captured["js_api"]
+    assert api is not None
+
+    # Диалоги, которые передают file_types: SAVE (экспорт) и OPEN (выбор
+    # архива). FOLDER file_types не использует. Результат методов не важен —
+    # важен захваченный kwargs диалога.
+    api.backup_export()
+    api.backup_pick_archive()
+
+    assert captured["window_calls"], "диалоги не вызывались"
+    parse_re = re.compile(r"^([\w ]+)\((\*\.[A-Za-z0-9]+)\)$")
+    for _dialog_type, kwargs in captured["window_calls"]:
+        file_types = kwargs.get("file_types")
+        if file_types is None:
+            continue
+        assert isinstance(file_types, list), (
+            f"file_types должен быть списком, получен {type(file_types).__name__}"
+        )
+        for ft in file_types:
+            assert isinstance(ft, str), (
+                f"элемент file_types {ft!r} не строка: pywebview 6.2.1 "
+                "parse_file_type делает re.search по элементу — tuple роняет "
+                "create_file_dialog (TypeError, баг 0.2.2)"
+            )
+            assert parse_re.match(ft), (
+                f"элемент file_types {ft!r} не соответствует формату "
+                "'description (*.ext)' — parse_file_type вернёт None"
+            )

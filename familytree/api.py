@@ -1010,13 +1010,18 @@ def backup_export() -> FileResponse:
 
 @router.post("/api/backup/import")
 def backup_import(body: BackupImportBody) -> dict[str, Any]:
-    """Импорт данных (замена текущих) из архива или папки старой установки.
+    """ADDITIVE-импорт (feat/import-as-new-tree): данные источника
+    добавляются в текущую БД НОВЫМИ деревьями.
 
     mode='archive' — путь к .kinbackup; mode='folder' — путь к каталогу
     старой установки (поиск kinledger.db/familytree.db, источник read-only).
-    Перед заменой создаётся safety-бэкап текущей БД
-    (DATA_DIR/backups/kinledger.db.pre-import-<ts>). Ответ содержит
-    needs_restart=true — сообщение о рестарте показывает UI (пункт C).
+    Существующие деревья/люди/семьи НЕ заменяются и НЕ удаляются; при
+    совпадении ID создаётся копия с новым ID (remap всех ссылок), медиа
+    копируются под новыми именами. Safety-бэкап текущей БД создаётся как
+    предостережение (DATA_DIR/backups/kinledger.db.pre-import-<ts>).
+    Ответ: {"trees", "people", "families", "media", "needs_restart": false}
+    — сколько деревьев/людей/семей/медиа-записей ДОБАВЛЕНО; перезапуск не
+    требуется (additive-вставка видна серверу сразу).
     """
     mode = (body.mode or "").strip()
     path = (body.path or "").strip()

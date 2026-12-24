@@ -1,7 +1,12 @@
 """Бэкап-сервис: экспорт/импорт данных Kin Ledger (.kinbackup + импорт из папки).
 
 Волна feat/data-backup, пункт A — чистый сервис без HTTP/js_api (обвязка —
-пункт B). Формат .kinbackup (zip-контейнер):
+пункт B). С ветки feat/import-as-new-tree импорт ADDITIVE: данные источника
+добавляются в текущую БД НОВЫМИ деревьями — существующие деревья/люди/семьи
+не заменяются и не удаляются; при коллизиях ID создаются копии с новыми ID
+(все ссылки remap'ятся), медиафайлы копируются под новые имена.
+
+Формат .kinbackup (zip-контейнер):
 
 - manifest.json — app_version (версия экспортирующего приложения),
   exported_at (ISO), counts {people, families, media_files, media_missing},
@@ -26,6 +31,7 @@ import re
 import shutil
 import sqlite3
 import tempfile
+import uuid
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -301,9 +307,13 @@ def _safe_extract(archive_path: Path, dest_dir: Path) -> None:
 
 
 def _safety_backup() -> Optional[Path]:
-    """Бэкап текущей БД ПЕРЕД заменой (паттерн миграций db.py):
+    """Бэкап текущей БД ПЕРЕД импортом (паттерн миграций db.py):
     DATA_DIR/backups/<имя-БД>.pre-import-<ts> через copy2. None — свежая
-    установка (текущей БД нет, бэкапировать нечего)."""
+    установка (текущей БД нет, бэкапировать нечего).
+
+    С additive-импортом (feat/import-as-new-tree) бэкап — ПРЕДОСТЕРЕЖЕНИЕ, а
+    не обязанность: импорт больше не удаляет и не заменяет данные цели.
+    """
     if not db.DB_PATH.is_file():
         return None
     backup_dir = db.DATA_DIR / "backups"
@@ -314,54 +324,361 @@ def _safety_backup() -> Optional[Path]:
     return backup_path
 
 
-def _replace_db(imported_db: Path) -> None:
-    """Замена содержимого БД на месте через sqlite backup API.
+def _resolve_source_media(rel: str, media_root: Optional[Path]) -> Optional[Path]:
+    """Локальный файл источника по значению source_path/photo (относительно
+    data/ источника); None — внешнее значение, выход за пределы media_root
+    источника или файла нет.
 
-    Почему не os.replace/rename: импорт может вызываться при работающем
-    сервере (browser-режим) — на Windows живое соединение держит лок на
-    db.DB_PATH, и файловая замена упала бы с PermissionError. С локами НЕ
-    воюем: пишем постранично через целевое соединение (timeout=10, как в
-    db._connect), затем TRUNCATE-чекпоинт.
+    Паритет db.media_file_for_source_path, но корень — media_root ИСТОЧНИКА
+    (у цели свой MEDIA_DIR). Контур строгий: резолвим от media_root.parent и
+    требуем СТРОГОГО потомка media_root (сам корень и '../'-выходы отклонены).
     """
-    target = sqlite3.connect(str(db.DB_PATH), timeout=10)
+    if not rel or _is_external(rel) or media_root is None:
+        return None
     try:
-        source = sqlite3.connect(str(imported_db))
+        root = Path(media_root).resolve()
+        candidate = (root.parent / rel).resolve()
+        if candidate == root or root not in candidate.parents:
+            return None
+        return candidate if candidate.is_file() else None
+    except (OSError, ValueError):
+        return None
+
+
+def _sanitize_media_name(name: str) -> str:
+    """Безопасное имя файла (паритет api._safe_name, но без зависимости от
+    api — backup не импортирует api): только \\w.\\-, без ведущих точек,
+    не длиннее 100 символов."""
+    clean = re.sub(r"[^\w.\-]+", "_", name, flags=re.UNICODE).lstrip(".")
+    return clean[:100] or "file"
+
+
+def _copy_source_media(
+    src_people: list[dict],
+    src_media: list[dict],
+    media_root: Optional[Path],
+    import_dir: str,
+) -> dict[str, str]:
+    """Копирует медиа-файлы источника в <DATA_DIR>/media/<import_dir>/ с
+    сохранением подструктуры; возвращает {исходный rel: НОВЫЙ rel}.
+
+    Копируются ВСЕ локальные ссылки источника (media.source_path +
+    people.photo/photo_alt), даже если файла нет на диске — record получает
+    новый rel в любом случае (старый rel цели мог указывать на ДРУГОЙ файл —
+    удаление скопированной сущности не должно зацепить чужой файл).
+    Источник только читается (shutil.copy2); дедупликация по resolved-пути.
+    """
+    rels: list[str] = []
+    for person in src_people:
+        for value in (person.get("photo"), person.get("photo_alt")):
+            if value:
+                rels.append(value)
+    for row in src_media:
+        value = row.get("source_path")
+        if value:
+            rels.append(value)
+    mapping: dict[str, str] = {}
+    if not rels:
+        return mapping
+    root = Path(media_root).resolve() if media_root else None
+    dest_root = db.MEDIA_DIR / import_dir
+    seen: set[Path] = set()
+    for rel in dict.fromkeys(rels):
+        src_file = _resolve_source_media(rel, media_root)
+        sub = rel[len("media/"):] if rel.startswith("media/") else Path(rel).name
+        new_rel = f"media/{import_dir}/{sub}"
+        mapping[rel] = new_rel
+        if src_file is None or src_file in seen or root is None:
+            continue
+        seen.add(src_file)
+        dest = dest_root / sub
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if not dest.exists():  # коллизия имён практически невозможна, но не перетираем
+            shutil.copy2(src_file, dest)
+    return mapping
+
+
+def _text(value: object) -> str:
+    """Текстовое значение для вставки: None/не-строка -> '' (модели Person/
+    Media требуют str — NULL из ручной БД источника не должен ломать ответы)."""
+    return value if isinstance(value, str) else ""
+
+
+def _rows(conn: sqlite3.Connection, table: str) -> list[dict]:
+    """Все строки таблицы как dict; отсутствующая/нечитаемая таблица (legacy-
+    схема источника) -> []."""
+    try:
+        return [dict(r) for r in conn.execute(f"SELECT * FROM {table}").fetchall()]
+    except sqlite3.Error:
+        return []
+
+
+def _table_names(conn: sqlite3.Connection) -> set[str]:
+    try:
+        rows = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'"
+        ).fetchall()
+    except sqlite3.Error:
+        return set()
+    return {r[0] for r in rows}
+
+
+def _source_family_name(src: sqlite3.Connection) -> str:
+    """family_name источника (meta) для имени дерева-сирот; пусто — нет."""
+    try:
+        row = src.execute(
+            "SELECT value FROM meta WHERE key = 'family_name'"
+        ).fetchone()
+    except sqlite3.Error:
+        row = None
+    return (row[0] or "") if row else ""
+
+
+def _target_family_name() -> str:
+    """family_name целевой БД (meta) — второй кандидат имени дерева-сирот."""
+    try:
+        with sqlite3.connect(str(db.DB_PATH), timeout=10) as conn:
+            row = conn.execute(
+                "SELECT value FROM meta WHERE key = 'family_name'"
+            ).fetchone()
+    except sqlite3.Error:
+        row = None
+    return (row[0] or "") if row else ""
+
+
+def _additive_copy(imported_db: Path, media_root: Optional[Path]) -> dict[str, int]:
+    """Additive-копия источника в ЦЕЛУЮ БД: новые деревья, новые ID, remap
+    всех ссылок (feat/import-as-new-tree).
+
+    Правило владельца: «пусть даже ID такие же — пусть копия создаётся» —
+    КАЖДАЯ копируемая запись получает НОВЫЙ uuid; существующие записи цели не
+    перезаписываются и не удаляются НИКОГДА. Коллизий ID внутри цели не
+    возникает по построению (uuid4), ссылки переназначаются через maps:
+    people.tree_id / families.person_a/person_b/tree_id /
+    parent_child.parent_id/child_id / bio_blocks.person_id /
+    media.person_id / media.source_path + url / people.photo/photo_alt.
+
+    Медиа: файлы источника копируются в media/<import-dir>/ под НОВЫЕ имена
+    (пер-импортный каталог + sanitised basename), source_path/url обновляются.
+    meta НЕ копируется (глобальные настройки цели). Люди с tree_id NULL/
+    неизвестным (legacy-источник до trees) — в ОДНО новом дерево-сироту.
+    Все вставки — в одной транзакции цели: сбой -> полный откат.
+    """
+    # Свежая цель (схемы НЕТ — файл БД отсутствует или пуста): инициализируем
+    # схему ДО копирования (init_db идемпотентен: CREATE IF NOT EXISTS +
+    # миграции no-op на initialised БД). Раньше импорт заменял БД целиком —
+    # схема цели приходила из архива; additive-импорт добавляет в СУЩЕСТВУЮ
+    # схему, а на fresh-install её нужно создать. Файл НЕ создаём до init_db:
+    # _rename_legacy_db переименует familytree.db только если целевого файла
+    # нет (иначе legacy-данные fresh-install остались бы не подхвачены).
+    has_schema = False
+    if db.DB_PATH.is_file():
+        probe = sqlite3.connect(str(db.DB_PATH))
         try:
-            source.backup(target)
-            target.commit()
-            target.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            has_schema = probe.execute(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'trees'"
+            ).fetchone()[0]
+        except sqlite3.Error:
+            has_schema = 0
         finally:
-            source.close()
-    finally:
-        target.close()
+            probe.close()
+    if not has_schema:
+        db.init_db()
 
-
-def _overlay_dir(src_dir: Path, dst_root: Path) -> int:
-    """Overlay-копия всех файлов src_dir в dst_root: одноимённые —
-    перезапись, ЛИШНИЕ файлы в dst_root НЕ удаляются. Возвращает число
-    скопированных файлов."""
-    dst_root.mkdir(parents=True, exist_ok=True)
-    count = 0
-    for dirpath, _dirnames, filenames in os.walk(src_dir):
-        for name in filenames:
-            src_file = Path(dirpath) / name
-            dst_file = dst_root / src_file.relative_to(src_dir)
-            dst_file.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src_file, dst_file)
-            count += 1
-    return count
-
-
-def _db_counts(db_path: Path) -> dict[str, int]:
-    """counts people/families импортируемой БД (отсутствующая таблица — 0)."""
-    conn = sqlite3.connect(str(db_path))
+    src = sqlite3.connect(str(imported_db))
+    src.row_factory = sqlite3.Row  # dict(r) в _rows/_table_names
+    dst = sqlite3.connect(str(db.DB_PATH), timeout=10)
+    dst.execute("PRAGMA foreign_keys = ON")
     try:
+        # Валидация источника до любых записей в цель: файл, не являющийся
+        # SQLite («мусор»), падает здесь — цель не тронута. Урезанные схемы
+        # (отсутствующие таблицы) читаются как пустые (_rows/_table_names).
+        src.execute("SELECT count(*) FROM sqlite_master").fetchone()
+        src_tables = _table_names(src)
+        src_trees = _rows(src, "trees") if "trees" in src_tables else []
+        src_people = _rows(src, "people")
+        src_families = _rows(src, "families") if "families" in src_tables else []
+        src_links = (
+            _rows(src, "parent_child") if "parent_child" in src_tables else []
+        )
+        src_blocks = _rows(src, "bio_blocks") if "bio_blocks" in src_tables else []
+        src_media = _rows(src, "media") if "media" in src_tables else []
+
+        # 1. Карты ID: старое -> НОВОЕ (всегда новое — копия, не замена).
+        tree_map = {t["id"]: uuid.uuid4().hex for t in src_trees if t.get("id")}
+        person_map = {p["id"]: uuid.uuid4().hex for p in src_people if p.get("id")}
+        family_map = {f["id"]: uuid.uuid4().hex for f in src_families if f.get("id")}
+        block_map = {b["id"]: uuid.uuid4().hex for b in src_blocks if b.get("id")}
+        media_map = {m["id"]: uuid.uuid4().hex for m in src_media if m.get("id")}
+
+        # 2. Люди без дерева (NULL/неизвестный tree_id) -> одно новое дерево.
+        orphan_tree_id: Optional[str] = None
+        has_orphans = any(
+            not p.get("tree_id") or p["tree_id"] not in tree_map
+            for p in src_people
+        )
+        if has_orphans:
+            orphan_tree_id = uuid.uuid4().hex
+            name = _source_family_name(src) or _target_family_name() or "Семья"
+            dst.execute(
+                "INSERT INTO trees(id, name, created_at) VALUES(?, ?, ?)",
+                (orphan_tree_id, name, db.now_iso()),
+            )
+
+        # 3. Медиа-файлы: копирование ДО вставок (сбой копирования не трогает БД).
+        import_dir = f"import-{uuid.uuid4().hex[:12]}"
+        file_map = _copy_source_media(src_people, src_media, media_root, import_dir)
+
+        def _new_media_rel(rel: object) -> str:
+            """Новый rel для локального значения source_path/photo; внешнее/
+            пустое — как есть."""
+            if not rel or _is_external(rel):
+                return rel
+            return file_map.get(rel, rel)
+
+        # 4. Деревья источника (строки без id пропускаются — в tree_map их нет).
+        for tree in src_trees:
+            if not tree.get("id"):
+                continue
+            dst.execute(
+                "INSERT INTO trees(id, name, created_at) VALUES(?, ?, ?)",
+                (tree_map[tree["id"]], _text(tree.get("name")),
+                 tree.get("created_at")),
+            )
+
+        # 5. Люди: tree_id/photo remap; bio-текст без блоков -> legacy-блок
+        #    (вставка блока ПОСЛЕ вставки самого человека — FK person_id).
+        block_people = {b.get("person_id") for b in src_blocks}
+        pending_bio: list[tuple[str, str]] = []
+        for person in src_people:
+            if not person.get("id"):
+                continue
+            pid = person_map[person["id"]]
+            tree_id = person.get("tree_id")
+            if tree_id in tree_map:
+                tree_id = tree_map[tree_id]
+            elif orphan_tree_id:
+                tree_id = orphan_tree_id
+            bio = person.get("bio")
+            if isinstance(bio, str) and bio.strip() and person["id"] not in block_people:
+                # паритет миграции _migrate_bio_blocks: текст живёт в блоках
+                pending_bio.append((pid, bio))
+                bio = ""
+            # photo: Optional[str] (NULL легален); не-строка из ручной БД -> NULL.
+            photo = person.get("photo")
+            if photo is not None and not isinstance(photo, str):
+                photo = _text(photo) or None
+            if isinstance(photo, str):
+                photo = _new_media_rel(photo)
+            # photo_alt: str по модели — None/не-строка -> ''.
+            photo_alt = _text(_new_media_rel(person.get("photo_alt")))
+            dst.execute(
+                "INSERT INTO people(id, name, role, years, bio, gender, photo,"
+                " photo_alt, last_name, first_name, middle_name, name_note,"
+                " tree_id, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (pid, _text(person.get("name")), _text(person.get("role")),
+                 _text(person.get("years")), bio, person.get("gender"),
+                 photo, photo_alt,
+                 _text(person.get("last_name")), _text(person.get("first_name")),
+                 _text(person.get("middle_name")), _text(person.get("name_note")),
+                 tree_id, person.get("created_at"), person.get("updated_at")),
+            )
+
+        # 5b. Legacy-блоки биографии (people уже вставлены — FK satisfied).
+        for pid, bio in pending_bio:
+            dst.execute(
+                "INSERT INTO bio_blocks(id, person_id, category, ord, text,"
+                " created_at, updated_at) VALUES(?, ?, 'legacy', 0, ?, ?, ?)",
+                (uuid.uuid4().hex, pid, bio, db.now_iso(), db.now_iso()),
+            )
+
+        # 6. Семьи: партнёры remap; tree_id — мапа дерева либо дерево person_a.
+        for family in src_families:
+            if not family.get("id"):
+                continue
+            pa = person_map.get(family.get("person_a"))
+            pb = person_map.get(family.get("person_b"))
+            if pa is None or pb is None:
+                continue  # broken-ссылка источника — строку пропускаем
+            tree_id = family.get("tree_id")
+            if tree_id not in tree_map:
+                tree_id = dst.execute(
+                    "SELECT tree_id FROM people WHERE id = ?", (pa,)
+                ).fetchone()[0]
+            dst.execute(
+                "INSERT INTO families(id, person_a, person_b, marriage_date,"
+                " end_date, end_reason, note, tree_id, created_at, updated_at)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (family_map[family["id"]], pa, pb,
+                 _text(family.get("marriage_date")), _text(family.get("end_date")),
+                 _text(family.get("end_reason")), _text(family.get("note")),
+                 tree_id, family.get("created_at"), family.get("updated_at")),
+            )
+
+        # 7. Рёбра родитель-потомок (INSERT OR IGNORE: дедуп внутри импорта).
+        for link in src_links:
+            parent = person_map.get(link.get("parent_id"))
+            child = person_map.get(link.get("child_id"))
+            if parent is None or child is None:
+                continue
+            dst.execute(
+                "INSERT OR IGNORE INTO parent_child(parent_id, child_id)"
+                " VALUES(?, ?)",
+                (parent, child),
+            )
+
+        # 8. Блоки биографии.
+        for block in src_blocks:
+            if not block.get("id"):
+                continue
+            person = person_map.get(block.get("person_id"))
+            if person is None:
+                continue
+            dst.execute(
+                "INSERT INTO bio_blocks(id, person_id, category, ord, text,"
+                " created_at, updated_at) VALUES(?,?,?,?,?,?,?)",
+                (block_map[block["id"]], person, _text(block.get("category")),
+                 block.get("ord"), _text(block.get("text")),
+                 block.get("created_at"), block.get("updated_at")),
+            )
+
+        # 9. Медиа-записи: person_id remap, файл — новый rel, url паритетно.
+        for row in src_media:
+            if not row.get("id"):
+                continue
+            person = person_map.get(row.get("person_id"))
+            source_path = row.get("source_path")
+            new_rel = _new_media_rel(source_path)
+            url = row.get("url")
+            if isinstance(url, str) and url.startswith("/media/"):
+                url = "/" + _new_media_rel(url[1:])
+            if not url and isinstance(new_rel, str) and new_rel:
+                url = f"/{new_rel}"  # модель Media требует str url
+            dst.execute(
+                "INSERT INTO media(id, person_id, kind, title, description,"
+                " source_path, url, rotation, created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                (media_map[row["id"]], person, row.get("kind") or "doc",
+                 _text(row.get("title")), _text(row.get("description")),
+                 new_rel, url, row.get("rotation"), row.get("created_at")),
+            )
+
+        dst.commit()
         return {
-            "people": _count_table(conn, "people"),
-            "families": _count_table(conn, "families"),
+            "trees": len(tree_map) + (1 if orphan_tree_id else 0),
+            "people": sum(1 for p in src_people if p.get("id")),
+            "families": sum(
+                1 for f in src_families
+                if f.get("id") and f.get("person_a") in person_map
+                and f.get("person_b") in person_map
+            ),
+            "media": sum(1 for m in src_media if m.get("id")),
         }
+    except BaseException:
+        dst.rollback()
+        raise
     finally:
-        conn.close()
+        dst.close()
+        src.close()
 
 
 def _check_folder_marker(copied_db: Path) -> None:
@@ -382,7 +699,7 @@ def _check_folder_marker(copied_db: Path) -> None:
         finally:
             conn.close()
     except sqlite3.Error:
-        return  # копия не читается — маркера нет; ошибку даст _replace_db
+        return  # копия не читается — маркера нет; ошибку даст additive-копия
     if user_version:
         print(
             f"[Kin Ledger] note: source DB user_version={user_version} is not "
@@ -394,38 +711,44 @@ def _check_folder_marker(copied_db: Path) -> None:
 def _import_common(
     imported_db: Path, media_src: Optional[Path], source_label: str
 ) -> dict:
-    """Общее ядро импорта: counts -> safety-бэкап -> замена БД на месте ->
-    overlay медиа. Любой сбой ПОСЛЕ создания бэкапа — BackupError с подсказкой
-    про бэкап (текущие данные восстановимы); до бэкапа ничего не задето."""
-    backup_path: Optional[Path] = None
+    """Общее ядро ADDITIVE-импорта: safety-бэкап (precaution) -> additive-копия.
+
+    Данные цели НЕ заменяются: существующие деревья/люди/семьи остаются на
+    месте, источник добавляется НОВЫМИ деревьями (новые ID, remap ссылок).
+    Любой сбой — BackupError с подсказкой про бэкап; транзакция additive-
+    копии откатана, цель целa. needs_restart=False: additive-вставка видна
+    работающему серверу сразу (per-request соединения, кэша нет) — подмены БД
+    больше не происходит, перезапуск не требуется.
+    """
     try:
-        counts = _db_counts(imported_db)
         backup_path = _safety_backup()
-        _replace_db(imported_db)
-        media_count = (
-            _overlay_dir(media_src, db.MEDIA_DIR)
-            if media_src is not None and media_src.is_dir()
-            else 0
-        )
+    except OSError as exc:
+        raise BackupError(f"import from {source_label} failed: {exc}") from exc
+    detail = (
+        f"; current data is safe in backup: {backup_path}" if backup_path else ""
+    )
+    try:
+        stats = _additive_copy(imported_db, media_src)
     except (OSError, sqlite3.Error) as exc:
-        detail = (
-            f"; current data is safe in backup: {backup_path}" if backup_path else ""
-        )
-        raise BackupError(f"import from {source_label} failed: {exc}{detail}") from exc
+        raise BackupError(
+            f"import from {source_label} failed: {exc}{detail}"
+        ) from exc
     return {
-        "people": counts["people"],
-        "families": counts["families"],
-        "media": media_count,
-        "needs_restart": True,
+        "trees": stats["trees"],
+        "people": stats["people"],
+        "families": stats["families"],
+        "media": stats["media"],
+        "needs_restart": False,
     }
 
 
 def import_from_archive(archive_path: Path) -> dict:
-    """Импорт из .kinbackup: version guard -> распаковка в temp -> safety-бэкап
-    -> замена БД на месте -> overlay медиа.
+    """Импорт из .kinbackup: version guard -> распаковка в temp -> safety-
+    бэкап (precaution) -> ADDITIVE-копия (новые деревья в текущую БД).
 
-    KinLedger.ini, TOKEN_FILE и config НЕ трогаются. Возвращает
-    {"people", "families", "media", "needs_restart": True}.
+    KinLedger.ini, TOKEN_FILE и config НЕ трогаются. Существующие деревья и
+    данные цели не изменяются. Возвращает
+    {"trees", "people", "families", "media", "needs_restart": False}.
     """
     info = inspect_archive(archive_path)
     _check_version_guard(info["manifest"]["app_version"])
@@ -450,14 +773,15 @@ def import_from_folder(source_path: Path) -> dict:
     Источник READ-ONLY: БД + WAL-спутники (-wal/-shm) копируются в temp и
     открывается копия — само открытие источника (даже read-only) недопустимо:
     для WAL-БД оно могло бы создать -shm/-wal в каталоге источника (требование
-    — никаких новых файлов там).
+    — никаких новых файлов там). Медиа-файлы источника читаются напрямую
+    (только чтение) и копируются в цель под НОВЫЕ имена.
 
     Version guard: манифеста у папки нет — см. _check_folder_marker (proceed +
-    документирование). Медиа: каталог media рядом с найденной БД (в <path>/ или
-    в <path>/data/) копируется ЦЕЛИКОМ (overlay, лишнее в цели не удаляется).
-    KinLedger.ini, TOKEN_FILE и config НЕ трогаются.
+    документирование). KinLedger.ini, TOKEN_FILE и config НЕ трогаются.
 
-    Возвращает ту же форму, что import_from_archive.
+    ADDITIVE: данные цели не заменяются — деревья источника добавляются
+    новыми деревьями (см. _additive_copy). Возвращает ту же форму, что
+    import_from_archive.
     """
     src = Path(source_path)
     if not src.is_dir():

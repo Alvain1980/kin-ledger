@@ -56,9 +56,12 @@ interface SettingsDrawerProps {
   /** Оптимистичный патч настроек (App.patchSettings: PATCH + откат + toast). */
   onPatch: (patch: Partial<UiSettings>) => void
   onClose: () => void
+  /** Успешный импорт (additive): родитель обновляет список деревьев — новые
+   * деревья сразу видны в TreeSwitcher (feat/import-as-new-tree). */
+  onImported?: () => void
 }
 
-export default function SettingsDrawer({ open, settings, onPatch, onClose }: SettingsDrawerProps) {
+export default function SettingsDrawer({ open, settings, onPatch, onClose, onImported }: SettingsDrawerProps) {
   const { lang, setLang, t, locales } = useLang()
 
   // ---------- Слайдеры: локальный state + дебаунс-патч ----------
@@ -202,12 +205,15 @@ export default function SettingsDrawer({ open, settings, onPatch, onClose }: Set
   const [dataDesktop, setDataDesktop] = useState(false)
   const [backupBusy, setBackupBusy] = useState(false)
   const [importPath, setImportPath] = useState('')
-  // Подтверждение импорта: preview — текст «сейчас → в архиве» (archive);
-  // folder идёт без инспекции (у папки нет манифеста) — общий текст.
+  // ADDITIVE-импорт (feat/import-as-new-tree): подтверждение «добавить новые
+  // деревья?» ДО записи в БД. preview — текст «сейчас → добавится» (browser-
+  // архив); folder идёт без инспекции (у папки нет манифеста) — общий текст.
+  // desktop=true — источник выбран нативным диалогом (путь показываем).
   const [importConfirm, setImportConfirm] = useState<{
     mode: 'archive' | 'folder'
     path: string
     preview: string | null
+    desktop: boolean
   } | null>(null)
 
   useEffect(() => {
@@ -224,12 +230,15 @@ export default function SettingsDrawer({ open, settings, onPatch, onClose }: Set
       const ok = res as BackupImportResult
       showToast(
         t('settings.dataImportDone', {
+          trees: ok.trees ?? 0,
           people: ok.people ?? 0,
           families: ok.families ?? 0,
           media: ok.media ?? 0,
         }),
       )
       if (ok.needs_restart) showToast(t('settings.dataRestartRequired'), 'error')
+      // Список деревьев устарел — родитель перерисует TreeSwitcher.
+      onImported?.()
       return
     }
     // Отмена нативного диалога — НЕ ошибка: тихо, без тоста.
@@ -265,7 +274,7 @@ export default function SettingsDrawer({ open, settings, onPatch, onClose }: Set
     }
   }
 
-  /** Browser, архив: inspect → превью «сейчас → в архиве» → подтверждение. */
+  /** Browser, архив: inspect → превью «сейчас → добавится» → подтверждение. */
   async function doImportArchive(path: string) {
     setBackupBusy(true)
     try {
@@ -282,10 +291,10 @@ export default function SettingsDrawer({ open, settings, onPatch, onClose }: Set
       const preview = t('settings.dataImportPreview', {
         people: cur.people,
         families: cur.families,
-        arcPeople: inspected.manifest.counts?.people ?? 0,
-        arcFamilies: inspected.manifest.counts?.families ?? 0,
+        addedPeople: inspected.manifest.counts?.people ?? 0,
+        addedFamilies: inspected.manifest.counts?.families ?? 0,
       })
-      setImportConfirm({ mode: 'archive', path, preview })
+      setImportConfirm({ mode: 'archive', path, preview, desktop: false })
     } catch (err) {
       showToast(errMessage(err), 'error')
     } finally {
@@ -293,13 +302,24 @@ export default function SettingsDrawer({ open, settings, onPatch, onClose }: Set
     }
   }
 
-  /** Подтверждённый импорт (browser): POST /api/backup/import. */
+  /** Подтверждённый импорт: browser → POST /api/backup/import; desktop →
+   * js_api.backup_import_* по готовому пути (путь выбран нативным диалогом). */
   async function doImportConfirmed() {
     if (!importConfirm) return
-    const { mode, path } = importConfirm
+    const { mode, path, desktop } = importConfirm
     setImportConfirm(null)
     setBackupBusy(true)
     try {
+      if (desktop) {
+        const api = getDesktopBackupApi()
+        if (!api) return
+        const res =
+          mode === 'archive'
+            ? ((await api.backup_import_archive(path)) as DesktopImportResult)
+            : ((await api.backup_import_folder(path)) as DesktopImportResult)
+        handleImportResult(res)
+        return
+      }
       const res = await browserImport(mode, path)
       handleImportResult({ ok: true, ...res })
     } catch (err) {
@@ -309,17 +329,33 @@ export default function SettingsDrawer({ open, settings, onPatch, onClose }: Set
     }
   }
 
-  /** Desktop: нативный диалог (OPEN/FOLDER) → сервис backup.py. */
+  /** Desktop: выбор источника (нативный OPEN/FOLDER-диалог) → ConfirmDialog
+   * с путём → импорт ПОДТВЕРЖДЁННОГО пути. Диалог и импорт разделены:
+   * пользователь видит путь до записи в БД (дыра «тихий импорт» закрыта,
+   * feat/import-as-new-tree). */
   async function doImportDesktop(kind: 'archive' | 'folder') {
     const api = getDesktopBackupApi()
     if (!api) return
     setBackupBusy(true)
     try {
-      const res =
+      const picked = (
         kind === 'archive'
-          ? ((await api.backup_import_archive()) as DesktopImportResult)
-          : ((await api.backup_import_folder()) as DesktopImportResult)
-      handleImportResult(res)
+          ? await api.backup_pick_archive()
+          : await api.backup_pick_folder()
+      ) as { ok: boolean; path?: string; cancelled?: boolean; error?: string }
+      if (!picked.ok) {
+        // Отмена диалога — НЕ ошибка: тихо (контракт js_api).
+        if (!picked.cancelled) {
+          showToast(picked.error ?? t('settings.dataImportFailed'), 'error')
+        }
+        return
+      }
+      setImportConfirm({
+        mode: kind,
+        path: picked.path ?? '',
+        preview: null,
+        desktop: true,
+      })
     } catch (err) {
       showToast(errMessage(err), 'error')
     } finally {
@@ -603,9 +639,10 @@ export default function SettingsDrawer({ open, settings, onPatch, onClose }: Set
             </button>
           </div>
 
-          {/* Импорт: замена текущих данных (safety-бэкап создаётся сервером).
-              Desktop — нативные OPEN/FOLDER-диалоги; browser — ввод пути,
-              инспекция архива с превью и подтверждение. */}
+          {/* Импорт ADDITIVE (feat/import-as-new-tree): деревья источника
+              добавляются НОВЫМИ деревьями — текущие данные не заменяются.
+              Desktop — выбор пути нативным диалогом + подтверждение; browser
+              — ввод пути, инспекция архива с превью и подтверждение. */}
           <div className="settings-token">
             <div className="settings-row settings-row-head">
               <span className="settings-label">{t('settings.dataImport')}</span>
@@ -659,6 +696,7 @@ export default function SettingsDrawer({ open, settings, onPatch, onClose }: Set
                         mode: 'folder',
                         path: importPath.trim(),
                         preview: null,
+                        desktop: false,
                       })
                     }
                   >
@@ -700,19 +738,22 @@ export default function SettingsDrawer({ open, settings, onPatch, onClose }: Set
         />
       )}
 
-      {/* Подтверждение импорта (замена текущих данных): для архива —
-          превью «сейчас → в архиве», для папки — общий текст. */}
+      {/* Подтверждение ADDITIVE-импорта (добавление новых деревьев, НЕ замена
+          и НЕ danger): для архива — превью «сейчас → добавится», для папки —
+          общий текст; desktop показывает выбранный путь. */}
       {importConfirm && (
         <ConfirmDialog
           label={t('settings.dataImportConfirmTitle')}
           text={
             <>
+              {importConfirm.desktop && importConfirm.path && (
+                <p>{t('settings.dataImportDesktopConfirmText', { path: importConfirm.path })}</p>
+              )}
               {importConfirm.preview && <p>{importConfirm.preview}</p>}
               <p>{t('settings.dataImportConfirmText')}</p>
             </>
           }
           confirmLabel={t('settings.dataImportConfirm')}
-          danger
           busy={false}
           onConfirm={() => void doImportConfirmed()}
           onCancel={() => setImportConfirm(null)}

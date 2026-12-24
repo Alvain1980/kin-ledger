@@ -108,9 +108,10 @@ manually; to re-seed later: `python -m familytree.seed --reset`.
   font choice, font size, node (circle) size and background texture — all in
   the settings drawer: Appearance / Language / Integration / Data / About.
 - **Backup and restore** — full-tree export to a single `.kinbackup` archive
-  and import from an archive or an old-version folder (Settings → Data); a
-  safety backup of the current database is created automatically before any
-  import (see [Backup and restore](#backup-and-restore)).
+  and ADDITIVE import from an archive or an old-version folder (Settings →
+  Data): the source's trees are added as new trees, existing data is never
+  replaced; a safety backup of the current database is created automatically
+  before any import (see [Backup and restore](#backup-and-restore)).
 - **Two languages out of the box** — Russian by default, English included;
   new languages are plain resource files (see [Adding a language](#adding-a-language)).
 - **AI integration** — an MCP server on `/mcp` (streamable HTTP) with 23 tools
@@ -263,15 +264,20 @@ proceed as on first run (`python run.py`). User data is not affected by updates.
 - **Import** — two sources: a `.kinbackup` archive, or a folder of an older
   version (the database is searched as `kinledger.db` / legacy
   `familytree.db` in the folder and in its `data/` subfolder; the source is
-  kept strictly read-only). Import **replaces** the current data; before the
-  replacement the server automatically creates a safety backup of the current
-  database in `data/backups/kinledger.db.pre-import-<timestamp>`. Version
-  guard: an archive from a newer app version is rejected with a clear
-  message; the same or an older version imports (additive migrations catch
-  up on the next start). A restart is required after import. Extra media
-  files in the target are kept.
+  kept strictly read-only). Import is **additive**: the source's trees are
+  added to the current database as NEW trees — existing people/families/trees
+  are never replaced or deleted (owner decision 24.12.2026). On ID collisions
+  a copy with a NEW id is created and every reference is remapped; media files
+  are copied under new names into `data/media/import-<uuid>/` (only files
+  referenced by the source database). A safety backup of the current database
+  in `data/backups/kinledger.db.pre-import-<timestamp>` is still created as a
+  precaution. Version guard: an archive from a newer app version is rejected
+  with a clear message; the same or an older version imports. No restart is
+  required after import. Extra media files in the target are kept.
 - **Desktop** — the same operations through native SAVE/OPEN/FOLDER dialogs
-  (pywebview js_api); cancelling a dialog is a silent no-op, not an error.
+  (pywebview js_api). Path selection and import are separate steps: the
+  confirmation dialog shows the chosen source path before anything is written.
+  Cancelling a dialog is a silent no-op, not an error.
 
 ## Security
 

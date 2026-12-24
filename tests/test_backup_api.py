@@ -1,10 +1,12 @@
 """HTTP-обвязка backup-сервиса (волна feat/data-backup, пункт B).
 
 Эндпоинты /api/backup/{export,import,inspect} под единой auth (ASGI-обёртка
-wrap_auth поверх create_app — тот же слой, что и в проде). Функциональные
-тесты — in-process TestClient без токена (конвенция test_p2_uploads /
-test_p2_hardening); auth-тесты — wrap_auth + env KINLEDGER_TOKEN (паттерн
-test_media_security).
+wrap_auth поверх create_app — тот же слой, что и в проде). ADDITIVE-импорт
+(feat/import-as-new-tree): /api/backup/import ДОБАВЛЯЕТ деревья источника в
+текущую БД (существующие данные не заменяются; ответ — сколько добавилось).
+Функциональные тесты — in-process TestClient без токена (конвенция
+test_p2_uploads / test_p2_hardening); auth-тесты — wrap_auth + env
+KINLEDGER_TOKEN (паттерн test_media_security).
 
 Все данные — в tmp_path (фикстура temp_db): прод и %APPDATA%\\KinLedger
 не трогаем. Ручной round-trip через живые эндпоинты — см. отчёт пункта B.
@@ -161,10 +163,12 @@ def test_inspect_endpoint_empty_path_400(seeded):
 
 
 def test_import_archive_endpoint_round_trip(seeded, tmp_path):
-    """Round-trip через эндпоинты: экспорт → изменение БД → импорт возвращает данные.
+    """Round-trip через эндпоинты: экспорт → изменение БД → ADDITIVE-импорт.
 
-    Проверяется замена БД (p2 исчезает), counts в ответе, needs_restart=True
-    и safety-бэкап с ПРЕДЫДУЩИМ состоянием (p1+p2).
+    ADDITIVE (feat/import-as-new-tree): данные цели НЕ заменяются — p2
+    остаётся, человек архива добавляется новым деревом с новым ID; counts в
+    ответе = сколько ДОБАВИЛОСЬ; needs_restart=False; safety-бэкап с
+    ПРЕДЫДУЩИМ состоянием (p1+p2) создан как предостережение.
     """
     with _client(seeded) as client:
         content = _export_bytes(client)
@@ -182,17 +186,21 @@ def test_import_archive_endpoint_round_trip(seeded, tmp_path):
         )
     assert r.status_code == 200, r.text
     body = r.json()
-    assert body["needs_restart"] is True
-    assert body["people"] == 1
-    assert body["media"] == 2
-    # все 4 поля ответа присутствуют, осмысленны и типизированы
+    assert body["needs_restart"] is False
+    assert body["people"] == 1  # добавился один человек архива
+    assert body["trees"] == 1  # p1 архива без дерева -> дерево-сирота
+    assert body["media"] == 1  # одна media-запись архива (gallery.jpg)
+    # все поля ответа присутствуют, осмысленны и типизированы
     assert body["families"] == 0  # в сиде нет семей
+    assert isinstance(body["trees"], int)
     assert isinstance(body["people"], int)
     assert isinstance(body["families"], int)
     assert isinstance(body["media"], int)
     assert isinstance(body["needs_restart"], bool)
-    assert _people_ids(seeded) == {"p1"}, "БД должна быть заменена архивом"
-    # safety-бэкап создан до замены (содержит ПРЕДЫДУЩЕЕ состояние p1+p2)
+    ids = _people_ids(seeded)
+    assert {"p1", "p2"} <= ids, "существующие данные не должны заменяться"
+    assert len(ids) == 3  # p1 + p2 + копия человека архива (новый ID)
+    # safety-бэкап создан до импорта (содержит ПРЕДЫДУЩЕЕ состояние p1+p2)
     backups = sorted((seeded.DATA_DIR / "backups").glob("kinledger.db.pre-import-*"))
     assert backups, "safety-бэкап не создан"
     with sqlite3.connect(backups[-1]) as conn:
@@ -202,15 +210,19 @@ def test_import_archive_endpoint_round_trip(seeded, tmp_path):
 
 
 def test_import_folder_endpoint_legacy_source(seeded, tmp_path):
-    """Импорт из папки со СТАРЫМ именем familytree.db: замена + источник read-only."""
+    """Импорт из папки со СТАРЫМ именем familytree.db: ADDITIVE-добавление +
+    источник read-only. Медиа копируется под НОВЫМ именем (source_path —
+    относительный от DATA_DIR); скопированный файл — в media/import-*/."""
     old = tmp_path / "old-install"
     (old / "data").mkdir(parents=True)
-    # старая установка: familytree.db с другим человеком + медиа-каталог
+    # старая установка: familytree.db с человеком (+ фото, референсится в БД)
     with sqlite3.connect(old / "data" / "familytree.db") as conn:
         conn.execute(
             "CREATE TABLE people(id TEXT PRIMARY KEY, name TEXT, photo TEXT)"
         )
-        conn.execute("INSERT INTO people(id, name) VALUES ('old1', 'Old Person')")
+        conn.execute(
+            "INSERT INTO people(id, name, photo) VALUES ('old1', 'Old Person', 'media/old1/face.jpg')"
+        )
     (old / "data" / "media" / "old1").mkdir(parents=True)
     (old / "data" / "media" / "old1" / "face.jpg").write_bytes(b"OLD-JPEG")
 
@@ -226,11 +238,21 @@ def test_import_folder_endpoint_legacy_source(seeded, tmp_path):
         )
     assert r.status_code == 200, r.text
     body = r.json()
-    assert body["needs_restart"] is True
+    assert body["needs_restart"] is False
     assert body["people"] == 1  # old1 — единственный человек источника
     with seeded.get_db() as conn:
+        conn.row_factory = sqlite3.Row
         ids = {row["id"] for row in conn.execute("SELECT id FROM people")}
-    assert ids == {"old1"}, "БД должна быть заменена данными источника"
+        person = dict(
+            conn.execute("SELECT * FROM people WHERE name = 'Old Person'").fetchone()
+        )
+    assert "p1" in ids, "существующие данные не должны заменяться"
+    assert len(ids) == 2  # p1 цели + копия old1 (новый ID)
+    # медиа источника скопировано под НОВЫМ именем (пер-импортный каталог)
+    assert person["photo"].startswith("media/import-")
+    copied = seeded.DATA_DIR / person["photo"]
+    assert copied.is_file()
+    assert copied.read_bytes() == b"OLD-JPEG"
 
     after = {
         p.relative_to(old): p.read_bytes()
@@ -238,8 +260,6 @@ def test_import_folder_endpoint_legacy_source(seeded, tmp_path):
         if p.is_file()
     }
     assert after == before, "источник должен остаться read-only"
-    # медиа источника скопировано в цель (overlay)
-    assert (seeded.MEDIA_DIR / "old1" / "face.jpg").is_file()
 
 
 def test_import_endpoint_bad_mode_400(seeded):

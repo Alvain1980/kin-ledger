@@ -1,15 +1,20 @@
 // backupClient.ts — клиент бэкапа для браузера (волна feat/data-backup,
-// пункт C, 24.12.2026).
+// пункт C, 24.12.2026; ADDITIVE-импорт с feat/import-as-new-tree).
 //
 // Браузерный путь (HTTP): экспорт GET /api/backup/export (download),
-// инспекция POST /api/backup/inspect (превью «сейчас → в архиве»),
+// инспекция POST /api/backup/inspect (превью «сейчас → добавится»),
 // импорт POST /api/backup/import {mode: archive|folder, path}. Все запросы
 // через authFetch (bearer-токен, 401 → TokenGate). Ошибки бэкенда —
 // ApiError/BackupError → HTTP 400 с понятным текстом в теле {error}:
 // показываем как есть.
 //
+// ADDITIVE-импорт: деревья источника ДОБАВЛЯЮТСЯ в текущую базу НОВЫМИ
+// деревьями (новые ID, remap ссылок) — существующие деревья/люди/семьи не
+// заменяются и не удаляются; needs_restart=false (подмены БД больше нет).
+//
 // Desktop-путь (pywebview js_api) живёт в desktop.ts (getDesktopBackupApi):
-// нативные диалоги + тот же сервис backup.py; форма результата эквивалентна.
+// нативные диалоги (выбор пути) + подтверждение в UI + тот же сервис
+// backup.py; форма результата эквивалентна.
 //
 // Чистые хелперы (parseDownloadFilename, treeCounts, triggerBlobDownload)
 // вынесены для юнит-тестов tests/backup_test.mjs — без window/fetch/document.
@@ -40,12 +45,15 @@ export interface BackupInspectResponse {
   archive?: string
 }
 
-/** Успешный результат импорта (HTTP-ответ POST /api/backup/import). */
+/** Успешный ADDITIVE-импорт (HTTP-ответ POST /api/backup/import): сколько
+ * деревьев/людей/семей/медиа-записей ДОБАВЛЕНО в текущую базу. */
 export interface BackupImportResult {
+  trees: number
   people: number
   families: number
   media: number
-  /** true → UI показывает сообщение о перезапуске (схема применится на старте). */
+  /** false у текущего сервиса (additive-вставка видна серверу сразу;
+   * подмены БД больше нет); поле оставлено для совместимости. */
   needs_restart: boolean
 }
 
@@ -62,6 +70,7 @@ export interface DesktopExportResult {
 /** Результат desktop-импорта (backup_import_archive / backup_import_folder). */
 export interface DesktopImportResult {
   ok: boolean
+  trees?: number
   people?: number
   families?: number
   media?: number
@@ -147,7 +156,8 @@ export async function browserInspect(path: string): Promise<BackupInspectRespons
   return body
 }
 
-/** POST /api/backup/import {mode, path} — замена данных; ошибка → исключение. */
+/** POST /api/backup/import {mode, path} — ADDITIVE-импорт (деревья источника
+ * добавляются НОВЫМИ деревьями); ошибка → исключение. */
 export async function browserImport(
   mode: 'archive' | 'folder',
   path: string,

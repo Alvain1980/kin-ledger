@@ -14,17 +14,22 @@
 //     семьи = families; null/undefined/пусто безопасны.
 //  T3 getDesktopBackupApi — без window / без pywebview / api без
 //     backup_export → null; с backup_export → api (W10-паттерн детекта).
+//     ADDITIVE-разделение (feat/import-as-new-tree): детект требует
+//     backup_export + backup_pick_* + backup_import_* (выбор пути и импорт
+//     разделены — подтверждение в ConfirmDialog делает UI).
 //  T4 triggerBlobDownload — вне браузера (Node) no-op, не бросает.
 //  T5 i18n — все ключи settings.data* есть в ru.json и en.json, значения
 //     непустые, наборы плейсхолдеров {…} совпадают между локалями.
 //  T6 SettingsDrawer — секция «Данные» wired: t('settings.data'), оба
-//     транспорта (js_api backup_export + HTTP /api/backup/*), детект.
+//     транспорта (js_api backup_* + HTTP /api/backup/*), детект, desktop-
+//     подтверждение (pick → ConfirmDialog → import по пути).
 //  T7 backupClient — HTTP-слой ходит через authFetch (bearer-токен),
 //     а не через голый fetch.
 //  T8 backupClient — browserExport/browserInspect/browserImport через
 //     fetch-мок: все поля тел запросов ({mode, path}/{path}) и ответов
-//     (manifest/zip_ok/archive; people/families/media/needs_restart),
-//     дефолтное имя при отсутствии заголовка, тексты ошибок бэкенда.
+//     (manifest/zip_ok/archive; ADDITIVE: trees/people/families/media/
+//     needs_restart=false), дефолтное имя при отсутствии заголовка,
+//     тексты ошибок бэкенда.
 
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -186,10 +191,12 @@ t('T3c pywebview есть, api без backup-методов (только get_to
   }
 })
 
-t('T3d pywebview.api с backup_export → api доступен', () => {
+t('T3d pywebview.api с полным backup-набором → api доступен', () => {
   const api = {
     get_token: async () => 'tok',
     backup_export: async () => ({ ok: true }),
+    backup_pick_archive: async () => ({ ok: true, path: 'C:/x.kinbackup' }),
+    backup_pick_folder: async () => ({ ok: true, path: 'C:/old' }),
     backup_import_archive: async () => ({ ok: true }),
     backup_import_folder: async () => ({ ok: true }),
   }
@@ -198,7 +205,26 @@ t('T3d pywebview.api с backup_export → api доступен', () => {
     const got = getDesktopBackupApi()
     assert.ok(got, 'backup api должен находиться')
     assert.equal(typeof got.backup_export, 'function')
+    assert.equal(typeof got.backup_pick_archive, 'function')
+    assert.equal(typeof got.backup_pick_folder, 'function')
+    assert.equal(typeof got.backup_import_archive, 'function')
     assert.equal(typeof got.backup_import_folder, 'function')
+  } finally {
+    delete globalThis.window
+  }
+})
+
+t('T3e частичный набор (только import без pick) → null (контракт полный)', () => {
+  // ADDITIVE-разделение (feat/import-as-new-tree): без backup_pick_* импорт
+  // не запускается — детект должен вернуть null, а не наполовину рабочий api.
+  const api = {
+    backup_export: async () => ({ ok: true }),
+    backup_import_archive: async () => ({ ok: true }),
+    backup_import_folder: async () => ({ ok: true }),
+  }
+  globalThis.window = { pywebview: { api } }
+  try {
+    assert.equal(getDesktopBackupApi(), null)
   } finally {
     delete globalThis.window
   }
@@ -276,11 +302,19 @@ t('T6c импорт: inspect → превью → подтверждение →
   assert.ok(drawerSrc.includes('doImportConfirmed'))
 })
 
-t('T6d desktop-импорт через js_api (archive + folder) и детект', () => {
+t('T6d desktop-импорт: pick-диалог → ConfirmDialog → import по пути', () => {
   assert.ok(drawerSrc.includes('getDesktopBackupApi'))
   assert.ok(drawerSrc.includes('doImportDesktop'))
-  assert.ok(drawerSrc.includes("backup_import_archive"))
-  assert.ok(drawerSrc.includes("backup_import_folder"))
+  // ADDITIVE-разделение: выбор пути (pick) отделён от импорта по пути
+  assert.ok(drawerSrc.includes('backup_pick_archive'), 'нет backup_pick_archive')
+  assert.ok(drawerSrc.includes('backup_pick_folder'), 'нет backup_pick_folder')
+  assert.ok(drawerSrc.includes('backup_import_archive'))
+  assert.ok(drawerSrc.includes('backup_import_folder'))
+  // подтверждение с путём источника (desktop=true) до записи в БД
+  assert.ok(
+    drawerSrc.includes("t('settings.dataImportDesktopConfirmText'"),
+    'desktop-подтверждение с путём отсутствует',
+  )
 })
 
 t('T6e needs_restart → сообщение о перезапуске; отмена диалога — тихо', () => {
@@ -364,8 +398,8 @@ try {
     await assert.rejects(() => browserInspect('/nope'), /archive not found/)
   })
 
-  await ta('T8f browserImport: тело {mode, path}, ответ со всеми 4 полями', async () => {
-    const body = { people: 3, families: 2, media: 5, needs_restart: true }
+  await ta('T8f browserImport: тело {mode, path}, ADDITIVE-ответ со всеми 5 полями', async () => {
+    const body = { trees: 2, people: 5, families: 1, media: 3, needs_restart: false }
     mockFetch(200, body, {})
     const out = await browserImport('folder', 'C:/old-install')
     assert.deepEqual(out, body)

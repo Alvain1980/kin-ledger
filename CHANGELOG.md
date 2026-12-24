@@ -5,6 +5,36 @@ All notable changes to **Kin Ledger** («Родовое») are documented in thi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **Additive import** (branch `feat/import-as-new-tree`): importing a
+  `.kinbackup` archive or an old-version folder now ADDS the source's trees
+  to the current database as new trees — existing people/families/trees are
+  never replaced or deleted (owner decision after an incident where a folder
+  import overwrote the owner's test tree). ID collisions create copies with
+  new ids and remap every reference (`parent_child`, `families`,
+  `bio_blocks`, `media`, `people.tree_id`, `people.photo/photo_alt`,
+  `media.source_path/url`); media files are copied under new names into
+  `data/media/import-<uuid>/` (only files referenced by the source database);
+  `meta` is not copied; treeless people land in a single orphan tree; the
+  whole insert runs in one transaction (failure → full rollback). The import
+  response is now `{trees, people, families, media, needs_restart}` with
+  `needs_restart: false` (no restart required). The safety backup is kept as
+  a precaution only. Version guard, zip-slip guard and read-only source are
+  unchanged.
+- **Desktop import confirmation**: path selection (`backup_pick_archive` /
+  `backup_pick_folder`) and import (`backup_import_archive(path)` /
+  `backup_import_folder(path)`) are separate js_api methods; the UI shows a
+  confirmation dialog with the chosen source path before anything is written
+  (previously the desktop import ran silently right after the native dialog).
+- **Fixed**: `create_file_dialog` `file_types` are now strings in the
+  `'desc (*.ext)'` format instead of tuples — pywebview 6.2.1 parses them
+  with a string regex, and tuples crashed the native dialog with
+  `TypeError: expected string or bytes-like object, got 'tuple'` (owner
+  report on the 0.2.2 EXE: the Export button showed a red toast).
+
 ## [0.2.2] - 2026-12-24
 
 ### Fixed

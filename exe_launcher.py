@@ -471,10 +471,14 @@ class _DesktopJsApi:
 
     Методы НЕ бросают наружу: любая ошибка → None, фронт покажет TokenGate.
 
-    Backup-методы (feat/data-backup, пункт B): экспорт/импорт через нативные
-    диалоги pywebview (SAVE/OPEN/FOLDER); контракт тот же — методы не бросают
-    наружу, результат — dict {"ok": ...} (ошибка → {"ok": False, "error": ...},
-    отмена диалога → {"ok": False, "cancelled": True}).
+    Backup-методы (feat/data-backup, пункт B; additive с feat/import-as-new-
+    tree): экспорт/импорт через нативные диалоги pywebview (SAVE/OPEN/
+    FOLDER). Импорт разделён на «выбор пути» (backup_pick_archive/
+    backup_pick_folder) и «импорт по пути» (backup_import_archive/
+    backup_import_folder) — подтверждение в ConfirmDialog делает UI до
+    записи в БД. Контракт тот же — методы не бросают наружу, результат —
+    dict {"ok": ...} (ошибка → {"ok": False, "error": ...}, отмена диалога
+    → {"ok": False, "cancelled": True}).
     """
 
     # Нативные диалоги (backup, пункт B): create_file_dialog вызывается на
@@ -529,7 +533,7 @@ class _DesktopJsApi:
                 webview.SAVE_DIALOG,
                 directory=DATA_DIR,
                 save_filename=backup.default_archive_name(),
-                file_types=[("Kin Ledger backup", "*.kinbackup")],
+                file_types=["Kin Ledger backup (*.kinbackup)"],
             )
             if dest is None:
                 return {"ok": False, "cancelled": True}
@@ -539,11 +543,14 @@ class _DesktopJsApi:
             _log(f"[Kin Ledger] backup export failed: {exc!r}")
             return {"ok": False, "error": str(exc)}
 
-    def backup_import_archive(self) -> dict:
-        """Импорт .kinbackup: OPEN-диалог → import_from_archive (замена данных).
+    def backup_pick_archive(self) -> dict:
+        """OPEN-диалог *.kinbackup → путь выбранного архива (без импорта).
 
-        Результат той же формы, что у сервиса: {"ok": True, "people": ...,
-        "families": ..., "media": ..., "needs_restart": True} или {"ok": False, ...}.
+        Разделение «выбор → подтверждение UI → импорт» (feat/import-as-new-
+        tree): фронт показывает ConfirmDialog с путём и зовёт
+        backup_import_archive(path). Успех: {"ok": True, "path": ...};
+        отмена: {"ok": False, "cancelled": True}; ошибка: {"ok": False,
+        "error": "..."} (метод не бросает — контракт класса).
         """
         try:
             import webview
@@ -551,22 +558,18 @@ class _DesktopJsApi:
             dest = self._pick_path(
                 webview.OPEN_DIALOG,
                 directory=DATA_DIR,
-                file_types=[("Kin Ledger backup", "*.kinbackup")],
+                file_types=["Kin Ledger backup (*.kinbackup)"],
             )
             if dest is None:
                 return {"ok": False, "cancelled": True}
-            result = backup.import_from_archive(Path(dest))
-            return {"ok": True, **result}
+            return {"ok": True, "path": dest}
         except Exception as exc:
-            _log(f"[Kin Ledger] backup import (archive) failed: {exc!r}")
+            _log(f"[Kin Ledger] backup pick (archive) failed: {exc!r}")
             return {"ok": False, "error": str(exc)}
 
-    def backup_import_folder(self) -> dict:
-        """Импорт из папки старой установки: FOLDER-диалог → import_from_folder.
-
-        Источник read-only (старая установка не изменяется); форма результата
-        та же, что у backup_import_archive.
-        """
+    def backup_pick_folder(self) -> dict:
+        """FOLDER-диалог → путь выбранной папки (без импорта); форма та же,
+        что у backup_pick_archive."""
         try:
             import webview
 
@@ -576,7 +579,39 @@ class _DesktopJsApi:
             )
             if dest is None:
                 return {"ok": False, "cancelled": True}
-            result = backup.import_from_folder(Path(dest))
+            return {"ok": True, "path": dest}
+        except Exception as exc:
+            _log(f"[Kin Ledger] backup pick (folder) failed: {exc!r}")
+            return {"ok": False, "error": str(exc)}
+
+    def backup_import_archive(self, path: str = "") -> dict:
+        """ADDITIVE-импорт .kinbackup по готовому пути (path — результат
+        backup_pick_archive; подтверждение сделал UI).
+
+        Данные цели НЕ заменяются: деревья источника добавляются новыми
+        деревьями. Успех: {"ok": True, "trees": ..., "people": ...,
+        "families": ..., "media": ..., "needs_restart": False};
+        ошибка: {"ok": False, "error": "..."} (метод не бросает).
+        """
+        try:
+            if not path:
+                return {"ok": False, "error": "path is empty"}
+            result = backup.import_from_archive(Path(path))
+            return {"ok": True, **result}
+        except Exception as exc:
+            _log(f"[Kin Ledger] backup import (archive) failed: {exc!r}")
+            return {"ok": False, "error": str(exc)}
+
+    def backup_import_folder(self, path: str = "") -> dict:
+        """ADDITIVE-импорт из папки по готовому пути (backup_pick_folder).
+
+        Источник read-only (старая установка не изменяется); форма результата
+        та же, что у backup_import_archive.
+        """
+        try:
+            if not path:
+                return {"ok": False, "error": "path is empty"}
+            result = backup.import_from_folder(Path(path))
             return {"ok": True, **result}
         except Exception as exc:
             _log(f"[Kin Ledger] backup import (folder) failed: {exc!r}")

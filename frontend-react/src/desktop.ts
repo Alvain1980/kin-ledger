@@ -29,13 +29,17 @@ export interface DesktopApi {
   get_token: () => unknown
 }
 
-/** Backup-методы js_api (_DesktopJsApi, пункт B волны feat/data-backup):
- * нативные диалоги pywebview + сервис backup.py. Результаты — dict
- * {"ok": ...} (контракт «методы не бросают наружу»). */
+/** Backup-методы js_api (_DesktopJsApi, пункт B волны feat/data-backup;
+ * additive-разделение с feat/import-as-new-tree): выбор пути — нативные
+ * диалоги (pick), импорт — по готовому пути (подтверждение в ConfirmDialog
+ * делает UI ДО записи в БД). Результаты — dict {"ok": ...} (контракт
+ * «методы не бросают наружу»). */
 export interface DesktopBackupApi {
   backup_export: () => Promise<unknown>
-  backup_import_archive: () => Promise<unknown>
-  backup_import_folder: () => Promise<unknown>
+  backup_pick_archive: () => Promise<unknown>
+  backup_pick_folder: () => Promise<unknown>
+  backup_import_archive: (path: string) => Promise<unknown>
+  backup_import_folder: (path: string) => Promise<unknown>
 }
 
 interface PywebviewWindow extends Window {
@@ -156,14 +160,29 @@ export function getDesktopToken(opts: DesktopTokenOptions = {}): Promise<string 
 
 /** Текущий api с backup-методами; null — не десктоп-окно / api ещё не
  * инжекчен / методов нет. Детект — тот же паттерн, что у getDesktopToken
- * (window.pywebview, W10): обычный браузер объект не получает → null. */
+ * (window.pywebview, W10): обычный браузер объект не получает → null.
+ *
+ * Полный набор (все пять методов) обязателен: ADDITIVE-разделение
+ * (feat/import-as-new-tree) — импорт идёт ПОСЛЕ выбора пути через pick-
+ * диалог и ConfirmDialog; partial-набор (например, только import без pick)
+ * => null, чтобы UI не показывал импорт, который не сможет запросить путь. */
 export function getDesktopBackupApi(): DesktopBackupApi | null {
   try {
     if (typeof window === 'undefined') return null
     const api = (window as PywebviewWindow).pywebview?.api as
       | (DesktopApi & Partial<DesktopBackupApi>)
       | undefined
-    if (!api || typeof api.backup_export !== 'function') return null
+    if (!api) return null
+    const required = [
+      'backup_export',
+      'backup_pick_archive',
+      'backup_pick_folder',
+      'backup_import_archive',
+      'backup_import_folder',
+    ] as const
+    for (const key of required) {
+      if (typeof api[key] !== 'function') return null
+    }
     return api as DesktopBackupApi
   } catch {
     return null

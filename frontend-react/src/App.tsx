@@ -309,6 +309,12 @@ export default function App() {
   // ---------- Панель настроек (дельта 20.12.2026) ----------
   const [settingsOpen, setSettingsOpen] = useState(false)
 
+  // ADDITIVE-импорт (feat/import-as-new-tree): после успешного импорта
+  // список деревьев устарел — remount TreeSwitcher (key) перезапрашивает
+  // /api/trees, новые деревья сразу видны в переключателе.
+  const [treesKey, setTreesKey] = useState(0)
+  const handleDataImported = useCallback(() => setTreesKey((k) => k + 1), [])
+
   // Переключение дерева (макро-уровень): выбранная персона привязана к
   // предыдущему дереву — сбрасываем её и перезагружаем дерево.
   const switchToTree = useCallback(
@@ -360,6 +366,7 @@ export default function App() {
       <header className="topbar">
         <div className="topbar-left">
           <TreeSwitcher
+            key={treesKey}
             currentTreeId={tree.tree_id ?? null}
             onSelectTree={(id) => void switchToTree(id)}
           />
@@ -459,6 +466,7 @@ export default function App() {
         settings={settings}
         onPatch={(patch) => void patchSettings(patch)}
         onClose={() => setSettingsOpen(false)}
+        onImported={handleDataImported}
       />
       <ToastStack />
     </div>

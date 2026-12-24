@@ -1,5 +1,7 @@
 """Тесты backup-сервиса (волна feat/data-backup, пункт A): экспорт/инспекция/
-импорт .kinbackup и импорт из папки. Только tmp_path (фикстура temp_db) —
+импорт .kinbackup и импорт из папки. ADDITIVE-импорт (feat/import-as-new-tree):
+импорт ДОБАВЛЯЕТ деревья источника в текущую БД (новые ID, remap ссылок),
+существующие данные не заменяются. Только tmp_path (фикстура temp_db) —
 прод и %APPDATA%\\KinLedger не трогаем."""
 
 from __future__ import annotations
@@ -57,6 +59,12 @@ def _write_media_file(db, rel):
 def _ids(db, table):
     with db.get_db() as conn:
         return {r["id"] for r in conn.execute(f"SELECT id FROM {table}")}
+
+
+def _rows(db, table):
+    """Все строки таблицы как dict (проверки additive-копии)."""
+    with db.get_db() as conn:
+        return [dict(r) for r in conn.execute(f"SELECT * FROM {table}")]
 
 
 # ---------- default_archive_name ----------
@@ -136,16 +144,37 @@ def test_roundtrip_export_inspect_import(temp_db, tmp_path):
     (db.MEDIA_DIR / "p9" / "extra.jpg").parent.mkdir(parents=True, exist_ok=True)
     (db.MEDIA_DIR / "p9" / "extra.jpg").write_bytes(b"extra")
 
+    # ADDITIVE (feat/import-as-new-tree): цель НЕ заменяется — p9 остаётся,
+    # данные архива добавляются новыми деревьями (новые ID, remap ссылок).
     result = backup.import_from_archive(archive)
-    assert result["needs_restart"] is True
+    assert result["needs_restart"] is False
+    assert result["trees"] == 1  # люди архива без дерева -> одно дерево-сирота
     assert result["people"] == 2
     assert result["families"] == 1
-    assert result["media"] == 2  # face.jpg + gallery.jpg из архива
-    assert _ids(db, "people") == {"p1", "p2"}  # p9 (не из архива) стёрт заменой БД
-    assert _ids(db, "families") == {"f1"}
+    assert result["media"] == 1  # одна media-запись (gallery.jpg); face.jpg — photo people
+    ids = _ids(db, "people")
+    assert {"p1", "p2", "p9"} <= ids  # p9 (не из архива) НЕ стёрт
+    assert len(ids) == 5  # 3 своих + 2 скопированных (новые ID)
+    assert _ids(db, "families") >= {"f1"}
+    # медиа цели на месте; скопированные файлы — под НОВЫМИ именами
     assert (db.MEDIA_DIR / "p1" / "face.jpg").is_file()
     assert (db.MEDIA_DIR / "p1" / "gallery.jpg").is_file()
     assert (db.MEDIA_DIR / "p9" / "extra.jpg").is_file()  # ЛИШНЕЕ не удалено
+    copied = [
+        r["source_path"]
+        for r in _rows(db, "media")
+        if r["source_path"] and r["source_path"].startswith("media/import-")
+    ]
+    assert len(copied) == 1  # media-записьgallery.jpg
+    for rel in copied:
+        # source_path — относительный от DATA_DIR (семантика store_upload)
+        assert (db.DATA_DIR / rel).is_file()
+    # photo скопированного человека — тоже новый файл (байты целы)
+    copied_person = next(
+        r for r in _rows(db, "people") if r["name"] == "Person p1" and r["id"] != "p1"
+    )
+    assert copied_person["photo"].startswith("media/import-")
+    assert (db.DATA_DIR / copied_person["photo"]).read_bytes() == b"jpeg-bytes"
     backups = sorted((db.DATA_DIR / "backups").iterdir())
     assert len(backups) == 1
     assert backups[0].name.startswith("kinledger.db.pre-import-")
@@ -210,9 +239,11 @@ def test_version_guard_older_or_equal_accepted(temp_db, tmp_path):
             conn.close()
             zf.write(tmp_path / f"src-{version}.db", "kinledger.db")
         result = backup.import_from_archive(archive)
-        assert result["needs_restart"] is True
+        assert result["needs_restart"] is False
         assert result["people"] == 1
-        assert _ids(db, "people") == {"p1"}
+        # ADDITIVE: цель (p1) сохранена; каждый прогон цикла добавляет копию.
+        assert {"p1"} <= _ids(db, "people")
+        assert len(_ids(db, "people")) >= 2
 
 
 @pytest.mark.parametrize("bad", ["abc", "", None, "1.2.x.4"])
@@ -230,18 +261,34 @@ def test_version_guard_invalid_rejected(temp_db, tmp_path, bad):
 
 
 def _folder_import_case(temp_db, tmp_path, db_name, media_files):
+    """ADDITIVE-импорт из папки: цель не заменяется, источник добавляется.
+
+    Источник: дерево t-src с людьми p1/p2 (семья f1); первый медиа-файл
+    референсится фото p1 (импортируются ТОЛЬКО файлы, на которые есть ссылки
+    из БД — инвариант экспорта; нессылочные файлы источника не копируются).
+    Цель: живые данные (live1), которые импорт не трогает.
+    """
     db = temp_db
     db.init_db()
-    # «живая» цель: свои данные, которые замена сотрёт
+    # «живая» цель: свои данные, которые импорт НЕ трогает
     _seed(db, people_photos=[("live1", None)])
     # источник: старая установка с папки
     src = tmp_path / "source"
     (src / "data").mkdir(parents=True)
     conn = sqlite3.connect(str(src / "data" / db_name))
     conn.executescript(dbmod.SCHEMA)
-    conn.execute("INSERT INTO people(id, name) VALUES ('p1', 'Old A')")
-    conn.execute("INSERT INTO people(id, name) VALUES ('p2', 'Old B')")
-    conn.execute("INSERT INTO families(id, person_a, person_b) VALUES ('f1', 'p1', 'p2')")
+    conn.execute("INSERT INTO trees(id, name) VALUES ('t-src', 'Старое дерево')")
+    first_photo = f"media/{media_files[0][0]}" if media_files else None
+    conn.execute(
+        "INSERT INTO people(id, name, tree_id, photo) VALUES ('p1', 'Old A', 't-src', ?)",
+        (first_photo,),
+    )
+    conn.execute(
+        "INSERT INTO people(id, name, tree_id) VALUES ('p2', 'Old B', 't-src')"
+    )
+    conn.execute(
+        "INSERT INTO families(id, person_a, person_b, tree_id) VALUES ('f1', 'p1', 'p2', 't-src')"
+    )
     conn.commit()
     conn.close()
     media_dir = src / "data" / "media"
@@ -257,20 +304,40 @@ def _folder_import_case(temp_db, tmp_path, db_name, media_files):
     token.write_text("secret")
 
     result = backup.import_from_folder(src)
-    assert result["needs_restart"] is True
+    assert result["needs_restart"] is False
+    assert result["trees"] == 1
     assert result["people"] == 2
     assert result["families"] == 1
-    assert result["media"] == len(media_files)
-    assert _ids(db, "people") == {"p1", "p2"}
-    assert _ids(db, "families") == {"f1"}
-    for rel, _content in media_files:
-        assert (db.MEDIA_DIR / rel).is_file()
+    assert result["media"] == 0  # media-строк в источнике нет (фото — поле people)
+    # цель: live1 на месте; добавились 2 НОВЫХ id (копии p1/p2)
+    ids = _ids(db, "people")
+    assert "live1" in ids
+    assert len(ids) == 3
+    # семьи: добавленная копия f1 (у цели с одним человеком семьи нет)
+    assert len(_ids(db, "families")) == 1
+    # медиа: скопированный файл — под НОВЫМ именем в media/import-*/
+    copied = [
+        r["source_path"]
+        for r in _rows(db, "media")
+        if r["source_path"] and r["source_path"].startswith("media/import-")
+    ]
+    # в этом кейсе медиа-записей в источнике нет — копируется только фото p1
+    # (один файл, записанный как people.photo, а не media-строка)
+    assert len(copied) == 0
+    if media_files:
+        person_p1 = next(
+            r for r in _rows(db, "people") if r["name"] == "Old A"
+        )
+        assert person_p1["photo"].startswith("media/import-")
+        # source_path — относительный от DATA_DIR (семантика store_upload)
+        assert (db.DATA_DIR / person_p1["photo"]).is_file()
+        assert (db.DATA_DIR / person_p1["photo"]).read_bytes() == media_files[0][1]
     # источник read-only: ни одного нового/изменённого файла
     assert _snapshot_dir(src) == before
     # ini/token не тронуты
     assert ini.read_text() == "[test]"
     assert token.read_text() == "secret"
-    # safety-бэкап создан (цель существовала)
+    # safety-бэкап создан как предостережение (цель существовала)
     backups = list((db.DATA_DIR / "backups").glob("kinledger.db.pre-import-*"))
     assert len(backups) == 1
 
@@ -298,24 +365,39 @@ def test_import_from_folder_kinledger_name(temp_db, tmp_path):
     )
 
 
-def test_import_from_folder_copies_media_wholesale(temp_db, tmp_path):
-    # лишнее в цели НЕ удаляется; файл-сирота источника копируется целиком
+def test_import_from_folder_copies_only_referenced_media(temp_db, tmp_path):
+    # ADDITIVE: копируются ТОЛЬКО файлы, на которые есть ссылки из БД
+    # источника; ЛИШНЕЕ в цели НЕ удаляется; нессылочный файл источника
+    # (orphan.jpg) НЕ импортируется (инвариант «медиа по ссылкам БД»).
     db = temp_db
     db.init_db()
     src = tmp_path / "source"
     (src / "data" / "media" / "p1").mkdir(parents=True)
     conn = sqlite3.connect(str(src / "data" / "kinledger.db"))
     conn.executescript(dbmod.SCHEMA)
-    conn.execute("INSERT INTO people(id, name) VALUES ('p1', 'Old')")
+    conn.execute(
+        "INSERT INTO people(id, name, photo) VALUES ('p1', 'Old', 'media/p1/old.jpg')"
+    )
     conn.commit()
     conn.close()
+    (src / "data" / "media" / "p1" / "old.jpg").write_bytes(b"old1")
     (src / "data" / "media" / "p1" / "orphan.jpg").write_bytes(b"orphan")
     (db.MEDIA_DIR / "p1" / "local_only.jpg").parent.mkdir(parents=True, exist_ok=True)
     (db.MEDIA_DIR / "p1" / "local_only.jpg").write_bytes(b"local")
     result = backup.import_from_folder(src)
-    assert result["media"] == 1  # только файл источника (архивных ссылок нет)
+    assert result["people"] == 1
+    assert result["media"] == 0  # медиа-строк нет; photo — люди-поле, не media
     assert (db.MEDIA_DIR / "p1" / "local_only.jpg").is_file()  # не удалён
-    assert (db.MEDIA_DIR / "p1" / "orphan.jpg").is_file()
+    # orphan.jpg источника НЕ скопирован (нет ссылки из БД); glob может
+    # зацепить каталоги — читаем только файлы
+    imported = [
+        p for p in db.MEDIA_DIR.glob("import-*/*")
+        if p.is_file() and p.read_bytes() == b"orphan"
+    ]
+    assert imported == []
+    # photo цели переназначен на новый файл с байтами old.jpg
+    person = next(r for r in _rows(db, "people") if r["name"] == "Old")
+    assert (db.DATA_DIR / person["photo"]).read_bytes() == b"old1"
 
 
 def test_import_from_folder_wal_source_is_readonly(temp_db, tmp_path):
@@ -349,7 +431,7 @@ def test_import_from_folder_missing_dir_raises(temp_db, tmp_path):
 # ---------- safety-бэкап ----------
 
 
-def test_import_creates_safety_backup_before_replace(temp_db, tmp_path):
+def test_import_creates_safety_backup_before_import(temp_db, tmp_path):
     db = temp_db
     db.init_db()
     _seed(db, people_photos=[("p1", None)])
@@ -358,17 +440,20 @@ def test_import_creates_safety_backup_before_replace(temp_db, tmp_path):
     # живая БД расходится с архивом: п.2 появится только в бэкапе
     _seed(db, people_photos=[("p2", None)])
     result = backup.import_from_archive(archive)
-    assert result["needs_restart"] is True
-    assert _ids(db, "people") == {"p1"}  # архив заменил данные
+    assert result["needs_restart"] is False
+    # ADDITIVE: цель (p1+p2) НЕ заменена — p1 архива добавлен копией сверх
+    ids = _ids(db, "people")
+    assert {"p1", "p2"} <= ids
+    assert len(ids) == 3  # 2 своих + 1 копия из архива (в архиве был только p1)
     backups = list((db.DATA_DIR / "backups").glob("kinledger.db.pre-import-*"))
     assert len(backups) == 1
-    # бэкап содержит ПРЕДЫДУЩЕЕ состояние (p1 + p2), а не импортированное
+    # бэкап содержит ПРЕДЫДУЩЕЕ состояние (p1 + p2)
     restored = sqlite3.connect(str(backups[0]))
     try:
-        ids = {r[0] for r in restored.execute("SELECT id FROM people")}
+        restored_ids = {r[0] for r in restored.execute("SELECT id FROM people")}
     finally:
         restored.close()
-    assert ids == {"p1", "p2"}
+    assert restored_ids == {"p1", "p2"}
 
 
 # ---------- zip-slip ----------
@@ -435,7 +520,13 @@ def test_export_empty_db_zero_counts(temp_db, tmp_path):
     with zipfile.ZipFile(dest) as zf:
         assert set(zf.namelist()) == {"manifest.json", "kinledger.db"}
     result = backup.import_from_archive(dest)
-    assert result == {"people": 0, "families": 0, "media": 0, "needs_restart": True}
+    assert result == {
+        "trees": 0,
+        "people": 0,
+        "families": 0,
+        "media": 0,
+        "needs_restart": False,
+    }
 
 
 def test_export_null_and_empty_media_values(temp_db):
@@ -500,8 +591,9 @@ def test_version_guard_normalization_accepts(temp_db, tmp_path, variant):
     archive = tmp_path / f"norm-{variant}.kinbackup"
     _make_importable_archive(archive, version, people=("n1",))
     result = backup.import_from_archive(archive)
-    assert result["needs_restart"] is True
-    assert _ids(db, "people") == {"n1"}
+    assert result["needs_restart"] is False
+    # ADDITIVE: n1 добавлен копией с НОВЫМ id (старый id цели не используется)
+    assert len(_ids(db, "people")) == 1
 
 
 def test_default_archive_name_odd_version(monkeypatch):
@@ -618,7 +710,8 @@ def test_import_archive_extra_files_ignored(temp_db, tmp_path):
     result = backup.import_from_archive(archive)
     assert result["people"] == 1
     assert result["media"] == 0
-    assert _ids(db, "people") == {"e1"}
+    # ADDITIVE: цель была пуста — добавился один человек с НОВЫМ id (не "e1")
+    assert len(_ids(db, "people")) == 1
 
 
 def test_import_archive_missing_raises(temp_db):
@@ -636,15 +729,24 @@ def test_import_archive_very_long_path_raises(temp_db):
 
 
 def test_import_fresh_install_creates_db_without_backup(temp_db, tmp_path):
-    """Свежая установка (файла БД НЕТ): импорт создаёт БД из архива;
-    safety-бэкап не нужен и не создаётся (_safety_backup -> None)."""
+    """Свежая установка (файла БД НЕТ): additive-импорт сам инициализирует
+    схему цели и добавляет данные архива; safety-бэкап не нужен и не
+    создаётся (_safety_backup -> None — бэкапировать нечего)."""
     db = temp_db  # init_db НЕ вызывали — файла БД нет
     assert not db.DB_PATH.is_file()
     archive = tmp_path / "fresh.kinbackup"
     _make_importable_archive(archive, familytree.__version__, people=("f1",))
     result = backup.import_from_archive(archive)
-    assert result == {"people": 1, "families": 0, "media": 0, "needs_restart": True}
+    # f1 без tree_id -> одно дерево-сирота; БД создана (схема инициализирована)
+    assert result == {
+        "trees": 1,
+        "people": 1,
+        "families": 0,
+        "media": 0,
+        "needs_restart": False,
+    }
     assert db.DB_PATH.is_file()
+    assert len(_ids(db, "people")) == 1
     assert not (db.DATA_DIR / "backups").exists()
 
 
@@ -653,8 +755,8 @@ def test_import_fresh_install_creates_db_without_backup(temp_db, tmp_path):
 
 def test_import_folder_garbage_db_raises(temp_db, tmp_path):
     """Файл с именем kinledger.db, но НЕ SQLite: BackupError с понятным текстом;
-    текущие данные целы (сбой в _replace_db; до бэкапа дело не доходит —
-    _db_counts не мутирует данные)."""
+    текущие данные целы (валидация источника в _additive_copy — до каких-либо
+    записей в цель; сбой в единой транзакции откатан)."""
     db = temp_db
     db.init_db()
     _seed(db, people_photos=[("live1", None)])
@@ -667,8 +769,9 @@ def test_import_folder_garbage_db_raises(temp_db, tmp_path):
 
 
 def test_import_folder_reduced_schema(temp_db, tmp_path):
-    """Источник с урезанной схемой (только people): импорт проходит,
-    families=0; полная схема догонит additive-миграциями после рестарта."""
+    """Источник с урезанной схемой (только people): additive-импорт проходит —
+    люди добавляются в одно дерево-сироту (tree_id в источнике отсутствует),
+    families=0."""
     db = temp_db
     db.init_db()
     src = tmp_path / "src"
@@ -682,7 +785,9 @@ def test_import_folder_reduced_schema(temp_db, tmp_path):
     result = backup.import_from_folder(src)
     assert result["people"] == 2
     assert result["families"] == 0
-    assert result["needs_restart"] is True
+    assert result["trees"] == 1  # сироты -> одно новое дерево
+    assert result["needs_restart"] is False
+    assert len(_ids(db, "people")) == 2
 
 
 # ---------- zip-slip: варианты имён записей ----------
@@ -758,3 +863,207 @@ def test_zip_slip_empty_entry_name_rejected(temp_db, tmp_path):
     with pytest.raises(backup.BackupError, match="unsafe path"):
         backup.import_from_archive(archive)
     assert _ids(db, "people") == {"p1"}
+
+
+# ===========================================================================
+# ADDITIVE-импорт (feat/import-as-new-tree): добавление новых деревьев,
+# remap ID при коллизиях, медиа под новыми именами, read-only источник.
+# ===========================================================================
+
+
+def _write_source_install(root: Path, db_name: str = "kinledger.db") -> Path:
+    """Источник-установка с двумя деревьями и контентом с ФИКСИРОВАННЫМИ id
+    (коллизии с целью): деревья t1/t2, люди p1/p2/p3, семья f1(p1,p2),
+    ребро p1->p2, bio-блок b1(p2), медиа-строка m1(p1) + файлы на диске.
+    Возвращает путь к каталогу источника."""
+    src = root
+    (src / "data" / "media" / "p1").mkdir(parents=True)
+    (src / "data" / "media" / "p2").mkdir(parents=True)
+    (src / "data" / "media" / "p1" / "face.jpg").write_bytes(b"SRC-FACE")
+    (src / "data" / "media" / "p2" / "doc.pdf").write_bytes(b"SRC-DOC")
+    conn = sqlite3.connect(str(src / "data" / db_name))
+    conn.executescript(dbmod.SCHEMA)
+    conn.execute("INSERT INTO trees(id, name) VALUES ('t1', 'Реальны')")
+    conn.execute("INSERT INTO trees(id, name) VALUES ('t2', 'Друзья')")
+    conn.execute(
+        "INSERT INTO people(id, name, tree_id, photo) VALUES ('p1', 'Реал', 't1', 'media/p1/face.jpg')"
+    )
+    conn.execute(
+        "INSERT INTO people(id, name, tree_id) VALUES ('p2', 'Друг', 't2')"
+    )
+    conn.execute(
+        "INSERT INTO people(id, name) VALUES ('p3', 'Сирота')"
+    )  # без дерева -> дерево-сирота при импорте
+    conn.execute(
+        "INSERT INTO families(id, person_a, person_b, tree_id) VALUES ('f1', 'p1', 'p2', 't1')"
+    )
+    conn.execute("INSERT INTO parent_child(id, parent_id, child_id) VALUES (1, 'p1', 'p2')")
+    conn.execute(
+        "INSERT INTO bio_blocks(id, person_id, category, ord, text) VALUES ('b1', 'p2', 'life', 0, 'Блок p2')"
+    )
+    conn.execute(
+        "INSERT INTO media(id, person_id, kind, title, source_path, url, rotation) "
+        "VALUES ('m1', 'p1', 'photo', 'face', 'media/p1/face.jpg', '/media/p1/face.jpg', 90)"
+    )
+    conn.commit()
+    conn.close()
+    return src
+
+
+def test_additive_import_preserves_existing_and_adds_trees(temp_db, tmp_path):
+    """Цель с СУЩЕСТВУЮЩИМ деревом не тронута; деревья источника добавлены
+    ОТДЕЛЬНЫМИ новыми деревьями (несколько деревьев источника — несколько
+    деревьев цели); люди/семьи цели на месте."""
+    db = temp_db
+    db.init_db()
+    # цель: своё дерево со своим контентом
+    with db.get_db() as conn:
+        conn.execute("INSERT INTO trees(id, name) VALUES ('t-live', 'Ивановы — Кузнецовы')")
+        conn.execute(
+            "INSERT INTO people(id, name, tree_id) VALUES ('p-live', 'Живой', 't-live')"
+        )
+    src = _write_source_install(tmp_path / "src")
+    before = _snapshot_dir(src)
+
+    result = backup.import_from_folder(src)
+    # источник: 2 дерева + сирота p3 -> 3 новых дерева; 3 человека; 1 семья
+    assert result["trees"] == 3
+    assert result["people"] == 3
+    assert result["families"] == 1
+    assert result["needs_restart"] is False
+
+    trees = {r["name"] for r in _rows(db, "trees")}
+    assert "Ивановы — Кузнецовы" in trees  # дерево цели НА МЕСТЕ
+    assert {"Реальны", "Друзья"} <= trees  # деревья источника добавлены
+    people = {r["name"] for r in _rows(db, "people")}
+    assert "Живой" in people  # человек цели НЕ стёрт
+    assert {"Реал", "Друг", "Сирота"} <= people
+    # семьи цели нет (один человек — _seed семью не создаёт) + копия f1
+    assert len(_ids(db, "families")) == 1
+    # источник read-only
+    assert _snapshot_dir(src) == before
+
+
+def test_additive_import_id_collision_remaps(temp_db, tmp_path):
+    """Коллизия ID источника с целью: создаются КОПИИ с новыми ID;
+    существующие записи НЕ перезаписываются; все ссылки remap'нуты
+    (parent_child, families, bio_blocks, media, people.tree_id, photo)."""
+    db = temp_db
+    db.init_db()
+    # цель: те же id, что будут в источнике (t1/p1/p2/f1/b1/m1)
+    with db.get_db() as conn:
+        conn.execute("INSERT INTO trees(id, name) VALUES ('t1', 'Целевое t1')")
+        conn.execute(
+            "INSERT INTO people(id, name, tree_id) VALUES ('p1', 'Целевой p1', 't1')"
+        )
+        conn.execute(
+            "INSERT INTO people(id, name, tree_id) VALUES ('p2', 'Целевой p2', 't1')"
+        )
+        conn.execute(
+            "INSERT INTO families(id, person_a, person_b, tree_id) VALUES ('f1', 'p1', 'p2', 't1')"
+        )
+        conn.execute(
+            "INSERT INTO parent_child(id, parent_id, child_id) VALUES (1, 'p1', 'p2')"
+        )
+        conn.execute(
+            "INSERT INTO bio_blocks(id, person_id, category, ord, text) VALUES ('b1', 'p1', 'life', 0, 'Целевой блок')"
+        )
+        conn.execute(
+            "INSERT INTO media(id, person_id, kind, title, source_path, url) "
+            "VALUES ('m1', 'p1', 'photo', 'Целевое медиа', NULL, NULL)"
+        )
+    src = _write_source_install(tmp_path / "src")
+
+    result = backup.import_from_folder(src)
+    assert result["trees"] == 3
+    assert result["people"] == 3
+
+    # существующие записи НЕ перезаписаны (id цели сохранили свои имена)
+    by_id = {r["id"]: r for r in _rows(db, "people")}
+    assert by_id["p1"]["name"] == "Целевой p1"
+    assert by_id["p2"]["name"] == "Целевой p2"
+    trees = {r["id"]: r["name"] for r in _rows(db, "trees")}
+    assert trees["t1"] == "Целевое t1"
+    fam = next(r for r in _rows(db, "families") if r["id"] == "f1")
+    assert {fam["person_a"], fam["person_b"]} == {"p1", "p2"}
+    block = next(r for r in _rows(db, "bio_blocks") if r["id"] == "b1")
+    assert block["text"] == "Целевой блок"
+    media = next(r for r in _rows(db, "media") if r["id"] == "m1")
+    assert media["title"] == "Целевое медиа"
+
+    # копии источника: новые id, те же имена
+    names = {r["name"] for r in _rows(db, "people")}
+    assert {"Реал", "Друг", "Сирота"} <= names
+    copied = {r["name"]: r for r in _rows(db, "people") if r["id"] not in ("p1", "p2")}
+    assert copied["Реал"]["id"] not in ("p1", "p2")
+    # семьи: копия f1 ссылается на НОВЫЕ id
+    new_fams = [r for r in _rows(db, "families") if r["id"] != "f1"]
+    assert len(new_fams) == 1
+    assert new_fams[0]["person_a"] == copied["Реал"]["id"]
+    assert new_fams[0]["person_b"] == copied["Друг"]["id"]
+    # ребро: копия p1->p2 среди НОВЫХ id
+    links = {(r["parent_id"], r["child_id"]) for r in _rows(db, "parent_child")}
+    assert (copied["Реал"]["id"], copied["Друг"]["id"]) in links
+    # bio-блок: копия для НОВОГО p2 (в источнике блок у p2)
+    blocks = [r for r in _rows(db, "bio_blocks") if r["id"] != "b1"]
+    assert any(b["person_id"] == copied["Друг"]["id"] and b["text"] == "Блок p2" for b in blocks)
+    # медиа: копия m1 -> новый person_id + НОВЫЙ source_path/url
+    new_media = [r for r in _rows(db, "media") if r["id"] != "m1"]
+    assert len(new_media) == 1
+    assert new_media[0]["person_id"] == copied["Реал"]["id"]
+    assert new_media[0]["source_path"].startswith("media/import-")
+    assert new_media[0]["url"] == "/" + new_media[0]["source_path"]
+    # people.photo копии переназначен на новый файл
+    assert copied["Реал"]["photo"].startswith("media/import-")
+
+
+def test_additive_import_media_new_names_readonly(temp_db, tmp_path):
+    """Медиа копируются в media/import-*/ под НОВЫМИ именами (байты целы),
+    source_path/url обновлены; источник read-only байт-в-байт."""
+    db = temp_db
+    db.init_db()
+    src = _write_source_install(tmp_path / "src")
+    before = _snapshot_dir(src)
+
+    result = backup.import_from_folder(src)
+    assert result["media"] == 1  # одна медиа-строка источника
+
+    new_media = [
+        r for r in _rows(db, "media")
+        if r["source_path"] and r["source_path"].startswith("media/import-")
+    ]
+    assert len(new_media) == 1
+    rel = new_media[0]["source_path"]
+    # НОВОЕ имя: не совпадает с исходным rel источника
+    assert rel != "media/p1/face.jpg"
+    # source_path — относительный от DATA_DIR (семантика store_upload)
+    copied_file = db.DATA_DIR / rel
+    assert copied_file.is_file()
+    assert copied_file.read_bytes() == b"SRC-FACE"
+    assert new_media[0]["url"] == "/" + rel
+    # файлы цели не перезаписаны/не удалены (цель была пуста — проверяем,
+    # что новый каталог импорта изолирован от per-person каталогов)
+    assert not (db.MEDIA_DIR / "p1" / "face.jpg").exists()
+    # источник read-only: ни нового, ни изменённого файла
+    assert _snapshot_dir(src) == before
+
+
+def test_additive_import_double_import_creates_two_copies(temp_db, tmp_path):
+    """Повторный импорт ТОГО ЖЕ источника: второй набор деревьев/людей,
+    коллизий нет (все id новые), данные цели и первого импорта целы."""
+    db = temp_db
+    db.init_db()
+    with db.get_db() as conn:
+        conn.execute("INSERT INTO trees(id, name) VALUES ('t-live', 'Живое')")
+    src = _write_source_install(tmp_path / "src")
+
+    first = backup.import_from_folder(src)
+    second = backup.import_from_folder(src)
+    assert first["trees"] == second["trees"] == 3
+    # 1 живое дерево (без людей) + 3 + 3 = 7 деревьев; 3 + 3 = 6 человек
+    assert len(_rows(db, "trees")) == 7
+    assert len(_rows(db, "people")) == 6
+    # люди цели и первого импорта не перезаписаны
+    names = [r["name"] for r in _rows(db, "people")]
+    assert sum(1 for n in names if n == "Реал") == 2  # два набора из двух импортов
+    assert sum(1 for n in names if n == "Живой") == 0  # у цели было дерево без людей
