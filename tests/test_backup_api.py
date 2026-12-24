@@ -97,7 +97,8 @@ def test_export_endpoint_download_valid_zip(seeded):
 
 
 def test_export_endpoint_filename_header(seeded):
-    """Content-Disposition: attachment с именем KinLedger-backup-<version>-<date>."""
+    """Content-Disposition: attachment с именем KinLedger-backup-<version>-<date>
+    и media_type application/zip."""
     with _client(seeded) as client:
         r = client.get("/api/backup/export")
     assert r.status_code == 200, r.text
@@ -105,6 +106,7 @@ def test_export_endpoint_filename_header(seeded):
     assert "attachment" in disp
     assert f"KinLedger-backup-{familytree.__version__}-" in disp
     assert ".kinbackup" in disp
+    assert r.headers["content-type"].startswith("application/zip")
 
 
 def test_export_endpoint_no_db_409(temp_db):
@@ -129,9 +131,15 @@ def test_inspect_endpoint_manifest(seeded, tmp_path):
         r = client.post("/api/backup/inspect", json={"path": str(archive)})
     assert r.status_code == 200, r.text
     body = r.json()
+    # все 3 поля ответа присутствуют
     assert body["zip_ok"] is True
+    assert body["archive"] == str(archive)
     assert body["manifest"]["counts"]["people"] == 1
     assert body["manifest"]["app_version"] == familytree.__version__
+    # манифест — все поля формата .kinbackup
+    assert body["manifest"]["exported_at"]
+    assert body["manifest"]["schema_marker"]
+    assert body["manifest"]["counts"]["media_missing"] == []
 
 
 def test_inspect_endpoint_missing_file_400(seeded):
@@ -177,6 +185,12 @@ def test_import_archive_endpoint_round_trip(seeded, tmp_path):
     assert body["needs_restart"] is True
     assert body["people"] == 1
     assert body["media"] == 2
+    # все 4 поля ответа присутствуют, осмысленны и типизированы
+    assert body["families"] == 0  # в сиде нет семей
+    assert isinstance(body["people"], int)
+    assert isinstance(body["families"], int)
+    assert isinstance(body["media"], int)
+    assert isinstance(body["needs_restart"], bool)
     assert _people_ids(seeded) == {"p1"}, "БД должна быть заменена архивом"
     # safety-бэкап создан до замены (содержит ПРЕДЫДУЩЕЕ состояние p1+p2)
     backups = sorted((seeded.DATA_DIR / "backups").glob("kinledger.db.pre-import-*"))
@@ -307,3 +321,106 @@ def test_backup_import_token_not_touched(seeded, tmp_path):
         )
     assert r.status_code == 200, r.text
     assert (seeded.DATA_DIR / "token").read_bytes() == before_token
+
+
+# ===========================================================================
+# Пограничное покрытие эндпоинтов (задача владельца 24.12.2026: null/пустые/
+# отсутствующие поля тел, неизвестные mode/пути, регистр, каталог вместо
+# архива, все поля ответов). Стиль — как в существующих секциях.
+# ===========================================================================
+
+
+@pytest.mark.parametrize(
+    "body,needle",
+    [
+        ({}, "path"),                     # ни mode, ни path -> path is empty
+        ({"path": "x"}, "mode"),         # без mode -> unknown mode ''
+        ({"mode": "archive"}, "path"),   # без path -> path is empty
+    ],
+    ids=["no-keys", "no-mode", "no-path"],
+)
+def test_import_endpoint_missing_keys_400(seeded, body, needle):
+    """Тело без обязательных ключей: pydantic-дефолты (''), ручная проверка
+    mode/path -> 400 с понятным текстом (не 500)."""
+    with _client(seeded) as client:
+        r = client.post("/api/backup/import", json=body)
+    assert r.status_code == 400, r.text
+    assert needle in r.json()["error"]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"mode": None, "path": "x"},
+        {"mode": "archive", "path": None},
+    ],
+    ids=["null-mode", "null-path"],
+)
+def test_import_endpoint_null_fields_422(seeded, body):
+    """null в строковом поле — ошибка валидации pydantic (422):
+    задокументированное поведение (UI null не отправляет; 422 — стандарт FastAPI
+    для несовпадения типа)."""
+    with _client(seeded) as client:
+        r = client.post("/api/backup/import", json=body)
+    assert r.status_code == 422, r.text
+
+
+def test_import_endpoint_whitespace_path_400(seeded):
+    """path из одних пробелов -> strip -> 400 (как пустой)."""
+    with _client(seeded) as client:
+        r = client.post(
+            "/api/backup/import", json={"mode": "archive", "path": "   "}
+        )
+    assert r.status_code == 400, r.text
+    assert "path" in r.json()["error"]
+
+
+def test_import_endpoint_mode_case_sensitive_400(seeded):
+    """mode регистрозависим: 'ARCHIVE' -> unknown mode 400 (задокументировано;
+    клиент отправляет только 'archive'/'folder')."""
+    with _client(seeded) as client:
+        r = client.post(
+            "/api/backup/import", json={"mode": "ARCHIVE", "path": "C:/whatever"}
+        )
+    assert r.status_code == 400, r.text
+    assert "mode" in r.json()["error"]
+
+
+def test_import_endpoint_missing_file_400(seeded, tmp_path):
+    """Путь к архиву не существует -> 400 (archive not found), не 500."""
+    with _client(seeded) as client:
+        r = client.post(
+            "/api/backup/import",
+            json={"mode": "archive", "path": str(tmp_path / "ghost.kinbackup")},
+        )
+    assert r.status_code == 400, r.text
+    assert r.json()["error"]
+
+
+def test_import_endpoint_not_zip_400(seeded, tmp_path):
+    """Файл существует, но не zip -> 400 (not a valid zip archive)."""
+    bad = tmp_path / "bad.kinbackup"
+    bad.write_bytes(b"plain text, not zip")
+    with _client(seeded) as client:
+        r = client.post(
+            "/api/backup/import", json={"mode": "archive", "path": str(bad)}
+        )
+    assert r.status_code == 400, r.text
+
+
+def test_import_endpoint_directory_as_archive_400(seeded, tmp_path):
+    """Каталог вместо архива (mode=archive) -> 400 (is_file() False ->
+    archive not found), не 500."""
+    with _client(seeded) as client:
+        r = client.post(
+            "/api/backup/import", json={"mode": "archive", "path": str(tmp_path)}
+        )
+    assert r.status_code == 400, r.text
+
+
+def test_inspect_endpoint_missing_keys_400(seeded):
+    """Тело inspect без ключа path -> 400 path is empty."""
+    with _client(seeded) as client:
+        r = client.post("/api/backup/inspect", json={})
+    assert r.status_code == 400, r.text
+    assert "path" in r.json()["error"]

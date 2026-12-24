@@ -21,12 +21,19 @@
 //     транспорта (js_api backup_export + HTTP /api/backup/*), детект.
 //  T7 backupClient — HTTP-слой ходит через authFetch (bearer-токен),
 //     а не через голый fetch.
+//  T8 backupClient — browserExport/browserInspect/browserImport через
+//     fetch-мок: все поля тел запросов ({mode, path}/{path}) и ответов
+//     (manifest/zip_ok/archive; people/families/media/needs_restart),
+//     дефолтное имя при отсутствии заголовка, тексты ошибок бэкенда.
 
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
 import {
+  browserExport,
+  browserImport,
+  browserInspect,
   parseDownloadFilename,
   treeCounts,
   triggerBlobDownload,
@@ -38,6 +45,18 @@ let failed = 0
 function t(name, fn) {
   try {
     fn()
+    passed += 1
+    console.log(`  ok ${name}`)
+  } catch (e) {
+    failed += 1
+    console.log(`  FAIL ${name}: ${e.message}`)
+  }
+}
+
+/** Асинхронный вариант t(): для тестов с Promise (fetch-мок, T8). */
+async function ta(name, fn) {
+  try {
+    await fn()
     passed += 1
     console.log(`  ok ${name}`)
   } catch (e) {
@@ -98,6 +117,13 @@ t('T1f null / пусто / без filename → null', () => {
   assert.equal(parseDownloadFilename('attachment'), null)
 })
 
+t('T1g filename с пробелами по краям → обрезается', () => {
+  assert.equal(
+    parseDownloadFilename('attachment; filename="  a.kinbackup  "'),
+    'a.kinbackup',
+  )
+})
+
 // ---------- T2 treeCounts ----------
 console.log('T2 treeCounts (превью импорта через GET /api/tree):')
 
@@ -121,6 +147,17 @@ t('T2c null / undefined / partial → 0/0 (не роняет превью)', () 
   assert.deepEqual(treeCounts(null), { people: 0, families: 0 })
   assert.deepEqual(treeCounts(undefined), { people: 0, families: 0 })
   assert.deepEqual(treeCounts({ people: [{ id: 'p' }] }), { people: 1, families: 0 })
+})
+
+t('T2d null-поля дерева (people/isolated/families: null) → 0/0', () => {
+  assert.deepEqual(
+    treeCounts({ people: null, isolated: null, families: null }),
+    { people: 0, families: 0 },
+  )
+  assert.deepEqual(treeCounts({ people: [], isolated: null }), {
+    people: 0,
+    families: 0,
+  })
 })
 
 // ---------- T3 getDesktopBackupApi ----------
@@ -273,6 +310,78 @@ t('T7b нет прямого fetch( — только через authFetch', () =
   const rawFetchCalls = clientSrc.match(/(?<!auth)fetch\(\s*'\/api/g)
   assert.equal(rawFetchCalls, null, 'найдён прямой fetch к /api без authFetch')
 })
+
+// ---------- T8 browserExport/browserInspect/browserImport (fetch-мок) ----------
+console.log('T8 backupClient: browser-функции через fetch-мок (все поля тел/ответов):')
+
+const realFetch = globalThis.fetch
+
+/** Подменить globalThis.fetch заглушкой с заданным статусом/телом/заголовками. */
+function mockFetch(status, body, headers = {}) {
+  globalThis.__lastRequest = null
+  globalThis.fetch = async (url, init) => {
+    globalThis.__lastRequest = { url, init }
+    return {
+      ok: status >= 200 && status < 300,
+      status,
+      headers: { get: (k) => headers[String(k).toLowerCase()] ?? null },
+      json: async () => body,
+      blob: async () => body,
+    }
+  }
+}
+
+try {
+  await ta('T8a browserExport: успех → {filename из заголовка, blob}, GET /api/backup/export', async () => {
+    mockFetch(200, {}, { 'content-disposition': 'attachment; filename="got.kinbackup"' })
+    const out = await browserExport()
+    assert.equal(out.filename, 'got.kinbackup')
+    assert.ok(out.blob, 'blob должен присутствовать')
+    assert.equal(globalThis.__lastRequest.url, '/api/backup/export')
+  })
+
+  await ta('T8b browserExport: без Content-Disposition → дефолтное имя', async () => {
+    mockFetch(200, {}, {})
+    const out = await browserExport()
+    assert.equal(out.filename, 'kinledger-backup.kinbackup')
+  })
+
+  await ta('T8c browserExport: 409 → исключение с текстом бэкенда', async () => {
+    mockFetch(409, { error: 'database is not initialized yet' }, {})
+    await assert.rejects(() => browserExport(), /not initialized/)
+  })
+
+  await ta('T8d browserInspect: тело {path} отправлено, ответ пропущен целиком', async () => {
+    const body = { manifest: { counts: { people: 1 } }, zip_ok: true, archive: '/x.kinbackup' }
+    mockFetch(200, body, {})
+    const out = await browserInspect('/x.kinbackup')
+    assert.deepEqual(out, body)
+    assert.equal(JSON.parse(globalThis.__lastRequest.init.body).path, '/x.kinbackup')
+  })
+
+  await ta('T8e browserInspect: 400 → исключение с текстом бэкенда', async () => {
+    mockFetch(400, { error: 'archive not found: /nope' }, {})
+    await assert.rejects(() => browserInspect('/nope'), /archive not found/)
+  })
+
+  await ta('T8f browserImport: тело {mode, path}, ответ со всеми 4 полями', async () => {
+    const body = { people: 3, families: 2, media: 5, needs_restart: true }
+    mockFetch(200, body, {})
+    const out = await browserImport('folder', 'C:/old-install')
+    assert.deepEqual(out, body)
+    const sent = JSON.parse(globalThis.__lastRequest.init.body)
+    assert.equal(sent.mode, 'folder')
+    assert.equal(sent.path, 'C:/old-install')
+  })
+
+  await ta('T8g browserImport: 400 unknown mode → ошибка как есть', async () => {
+    mockFetch(400, { error: "unknown mode: 'zip'" }, {})
+    await assert.rejects(() => browserImport('zip', 'x'), /unknown mode/)
+  })
+} finally {
+  globalThis.fetch = realFetch
+  delete globalThis.__lastRequest
+}
 
 // ---------- итог ----------
 console.log('')

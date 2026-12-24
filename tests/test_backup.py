@@ -5,8 +5,12 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
+import sys
+import tempfile
 import zipfile
+from pathlib import Path
 
 import pytest
 
@@ -382,3 +386,375 @@ def test_zip_slip_rejected(temp_db, tmp_path):
         backup.import_from_archive(archive)
     assert not (db.DATA_DIR.parent / "evil.txt").exists()
     assert not (tmp_path / "evil.txt").exists()
+
+
+# ===========================================================================
+# Пограничное покрытие (задача владельца 24.12.2026: null/пустые значения,
+# граничные версии/пути/архивы, все поля манифеста и ответа). Стиль — как в
+# существующих секциях: temp_db + tmp_path, ясные docstring граничного случая.
+# ===========================================================================
+
+
+def _make_importable_archive(archive, version, people=("p1",)):
+    """Архив, который проходит version guard и распаковку: манифест +
+    настоящая БД (полная схема dbmod.SCHEMA) с указанными людьми."""
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr(
+            "manifest.json",
+            json.dumps({"app_version": version, "counts": {"people": len(people)}}),
+        )
+        src = archive.with_suffix(".src.db")
+        conn = sqlite3.connect(str(src))
+        conn.executescript(dbmod.SCHEMA)
+        for pid in people:
+            conn.execute(
+                "INSERT INTO people(id, name) VALUES (?, ?)", (pid, f"From {pid}")
+            )
+        conn.commit()
+        conn.close()
+        zf.write(src, "kinledger.db")
+
+
+# ---------- null и пустые значения ----------
+
+
+def test_export_empty_db_zero_counts(temp_db, tmp_path):
+    """Пустая БД (init_db без контента): экспорт не падает, все counts нулевые,
+    media_missing пуст; в архиве только manifest+db (записей media/ нет).
+    Пустой архив round-trip'ится: импорт возвращает нули и needs_restart."""
+    db = temp_db
+    db.init_db()
+    dest = tmp_path / "empty.kinbackup"
+    manifest = backup.build_export(dest)
+    assert manifest["counts"] == {
+        "people": 0,
+        "families": 0,
+        "media_files": 0,
+        "media_missing": [],
+    }
+    with zipfile.ZipFile(dest) as zf:
+        assert set(zf.namelist()) == {"manifest.json", "kinledger.db"}
+    result = backup.import_from_archive(dest)
+    assert result == {"people": 0, "families": 0, "media": 0, "needs_restart": True}
+
+
+def test_export_null_and_empty_media_values(temp_db):
+    """NULL и '' в source_path/photo/photo_alt — НЕ медиа-ссылки и НЕ missing:
+    экспорт не падает, media_missing пуст, media_files 0."""
+    db = temp_db
+    db.init_db()
+    with db.get_db() as conn:
+        conn.execute(
+            "INSERT INTO people(id, name, photo, photo_alt) VALUES ('p1', 'P', NULL, '')"
+        )
+        conn.execute(
+            "INSERT INTO media(id, person_id, kind, title, source_path) "
+            "VALUES ('m1', 'p1', 'photo', 'null-src', NULL)"
+        )
+        conn.execute(
+            "INSERT INTO media(id, person_id, kind, title, source_path) "
+            "VALUES ('m2', 'p1', 'photo', 'empty-src', '')"
+        )
+    manifest = backup.build_export(db.DATA_DIR / "nulls.kinbackup")
+    assert manifest["counts"]["people"] == 1
+    assert manifest["counts"]["media_files"] == 0
+    assert manifest["counts"]["media_missing"] == []
+
+
+# ---------- version guard: граничные версии ----------
+
+
+def test_version_guard_component_padding(temp_db, tmp_path):
+    """Выравнивание кортежей по длине: версия с МЕНЬШИМ числом компонентов
+    (дополняется нулями) не считается новее — импорт проходит; версия с
+    заведомо большим первым компонентом — отклоняется."""
+    db = temp_db
+    db.init_db()
+    parts = [int(p) for p in familytree.__version__.split(".")]
+    shorter = ".".join(str(p) for p in parts[:-1]) or "0"
+    archive_ok = tmp_path / "shorter.kinbackup"
+    _make_importable_archive(archive_ok, shorter, people=("sp1",))
+    result = backup.import_from_archive(archive_ok)
+    assert result["people"] == 1
+    newer = f"{parts[0] + 1}.0"
+    archive_new = tmp_path / "newer.kinbackup"
+    _make_archive_with_version(archive_new, newer)
+    with pytest.raises(backup.BackupError, match="newer version"):
+        backup.import_from_archive(archive_new)
+
+
+@pytest.mark.parametrize("variant", ["whitespace", "leading-zeros", "fewer-parts"])
+def test_version_guard_normalization_accepts(temp_db, tmp_path, variant):
+    """Нормализация версии в guard: пробелы (' 0.2.2 '), ведущие нули
+    ('0.02.02') и меньшее число компонентов — эквивалентны текущей,
+    импорт разрешён (guard сравнивает числа, а не строки)."""
+    db = temp_db
+    db.init_db()
+    parts = familytree.__version__.split(".")
+    if variant == "whitespace":
+        version = " " + familytree.__version__ + " "
+    elif variant == "leading-zeros":
+        version = ".".join("0" + p for p in parts)
+    else:
+        version = ".".join(parts[:-1]) or "0"
+    archive = tmp_path / f"norm-{variant}.kinbackup"
+    _make_importable_archive(archive, version, people=("n1",))
+    result = backup.import_from_archive(archive)
+    assert result["needs_restart"] is True
+    assert _ids(db, "people") == {"n1"}
+
+
+def test_default_archive_name_odd_version(monkeypatch):
+    """Странная версия модуля (пустая строка; версия с пробелом):
+    default_archive_name не падает, имя всё ещё заканчивается на .kinbackup."""
+    monkeypatch.setattr(familytree, "__version__", "")
+    name = backup.default_archive_name()
+    assert name.startswith("KinLedger-backup-")
+    assert name.endswith(".kinbackup")
+    monkeypatch.setattr(familytree, "__version__", "2.0.0-rc 1")
+    name = backup.default_archive_name()
+    assert "2.0.0-rc 1" in name
+    assert name.endswith(".kinbackup")
+
+
+# ---------- inspect: манифест — все поля ----------
+
+
+def test_inspect_manifest_missing_counts(temp_db, tmp_path):
+    """Манифест без counts (поле обязательно для превью UI) — reject."""
+    archive = tmp_path / "nocounts.kinbackup"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("manifest.json", json.dumps({"app_version": familytree.__version__}))
+        zf.writestr("kinledger.db", b"x")
+    with pytest.raises(backup.BackupError, match="no counts object"):
+        backup.inspect_archive(archive)
+
+
+@pytest.mark.parametrize(
+    "manifest",
+    [
+        {"counts": {}},                        # поле app_version отсутствует
+        {"app_version": "", "counts": {}},     # пустая строка
+        {"app_version": None, "counts": {}},   # null
+        {"app_version": 123, "counts": {}},    # не строка
+        {"app_version": "   ", "counts": {}},  # только пробелы
+    ],
+    ids=["missing", "empty", "null", "number", "spaces"],
+)
+def test_inspect_manifest_invalid_app_version(temp_db, tmp_path, manifest):
+    """app_version манифеста: отсутствующий/пустой/null/не-строка/пробелы —
+    reject с понятным сообщением (guard по нему работает только по строке)."""
+    archive = tmp_path / "bad-version-field.kinbackup"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("manifest.json", json.dumps(manifest))
+        zf.writestr("kinledger.db", b"x")
+    with pytest.raises(backup.BackupError, match="no valid app_version"):
+        backup.inspect_archive(archive)
+
+
+def test_inspect_manifest_not_object(temp_db, tmp_path):
+    """manifest.json — JSON-массив, а не объект — reject."""
+    archive = tmp_path / "arr.kinbackup"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("manifest.json", "[1, 2, 3]")
+    with pytest.raises(backup.BackupError, match="must be a JSON object"):
+        backup.inspect_archive(archive)
+
+
+def test_inspect_manifest_invalid_json(temp_db, tmp_path):
+    """manifest.json — битый JSON — reject (не падает неформатированной ошибкой)."""
+    archive = tmp_path / "broken-json.kinbackup"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("manifest.json", "{not json at all")
+    with pytest.raises(backup.BackupError, match="not valid JSON"):
+        backup.inspect_archive(archive)
+
+
+def test_inspect_corrupted_zip(temp_db, tmp_path):
+    """Повреждённые байты внутри zip (CRC/распаковка) — BackupError
+    ('corrupted' или 'not a valid zip' — в зависимости от места повреждения)."""
+    db = temp_db
+    db.init_db()
+    _seed(db, people_photos=[("p1", "media/p1/face.jpg")])
+    archive = tmp_path / "corrupt.kinbackup"
+    backup.build_export(archive)
+    raw = bytearray(archive.read_bytes())
+    raw[len(raw) // 2] ^= 0xFF  # битый байт в середине файла (сжатый поток записи)
+    archive.write_bytes(bytes(raw))
+    with pytest.raises(backup.BackupError, match="corrupt|valid zip"):
+        backup.inspect_archive(archive)
+
+
+# ---------- импорт архива: граничные архивы и пути ----------
+
+
+def test_import_archive_no_db_entry(temp_db, tmp_path):
+    """Архив с манифестом, но БЕЗ kinledger.db — reject; данные не задеты,
+    safety-бэкап не создан (сбой происходит до него)."""
+    db = temp_db
+    db.init_db()
+    _seed(db, people_photos=[("p1", None)])
+    archive = tmp_path / "nodb.kinbackup"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr(
+            "manifest.json",
+            json.dumps({"app_version": familytree.__version__, "counts": {}}),
+        )
+        zf.writestr("readme.txt", b"no db inside")
+    with pytest.raises(backup.BackupError, match="has no kinledger.db"):
+        backup.import_from_archive(archive)
+    assert _ids(db, "people") == {"p1"}
+    assert not (db.DATA_DIR / "backups").exists()
+
+
+def test_import_archive_extra_files_ignored(temp_db, tmp_path):
+    """Лишние файлы в архиве (не manifest/db/media) импорту не мешают."""
+    db = temp_db
+    db.init_db()
+    archive = tmp_path / "extra.kinbackup"
+    _make_importable_archive(archive, familytree.__version__, people=("e1",))
+    with zipfile.ZipFile(archive, "a") as zf:
+        zf.writestr("readme.txt", b"extra entry")
+    result = backup.import_from_archive(archive)
+    assert result["people"] == 1
+    assert result["media"] == 0
+    assert _ids(db, "people") == {"e1"}
+
+
+def test_import_archive_missing_raises(temp_db):
+    """Путь к архиву не существует — BackupError 'archive not found'
+    (а не файл-системная ошибка наружу)."""
+    with pytest.raises(backup.BackupError, match="archive not found"):
+        backup.import_from_archive(temp_db.DATA_DIR / "ghost.kinbackup")
+
+
+def test_import_archive_very_long_path_raises(temp_db):
+    """Очень длинный путь (300 символов): понятная BackupError без падения ОС."""
+    long_name = "L" * 300 + ".kinbackup"
+    with pytest.raises(backup.BackupError, match="archive not found"):
+        backup.import_from_archive(temp_db.DATA_DIR / long_name)
+
+
+def test_import_fresh_install_creates_db_without_backup(temp_db, tmp_path):
+    """Свежая установка (файла БД НЕТ): импорт создаёт БД из архива;
+    safety-бэкап не нужен и не создаётся (_safety_backup -> None)."""
+    db = temp_db  # init_db НЕ вызывали — файла БД нет
+    assert not db.DB_PATH.is_file()
+    archive = tmp_path / "fresh.kinbackup"
+    _make_importable_archive(archive, familytree.__version__, people=("f1",))
+    result = backup.import_from_archive(archive)
+    assert result == {"people": 1, "families": 0, "media": 0, "needs_restart": True}
+    assert db.DB_PATH.is_file()
+    assert not (db.DATA_DIR / "backups").exists()
+
+
+# ---------- импорт из папки: граничные источники ----------
+
+
+def test_import_folder_garbage_db_raises(temp_db, tmp_path):
+    """Файл с именем kinledger.db, но НЕ SQLite: BackupError с понятным текстом;
+    текущие данные целы (сбой в _replace_db; до бэкапа дело не доходит —
+    _db_counts не мутирует данные)."""
+    db = temp_db
+    db.init_db()
+    _seed(db, people_photos=[("live1", None)])
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "kinledger.db").write_bytes(b"this is definitely not sqlite")
+    with pytest.raises(backup.BackupError, match="import from .* failed"):
+        backup.import_from_folder(src)
+    assert _ids(db, "people") == {"live1"}
+
+
+def test_import_folder_reduced_schema(temp_db, tmp_path):
+    """Источник с урезанной схемой (только people): импорт проходит,
+    families=0; полная схема догонит additive-миграциями после рестарта."""
+    db = temp_db
+    db.init_db()
+    src = tmp_path / "src"
+    src.mkdir()
+    conn = sqlite3.connect(str(src / "kinledger.db"))
+    conn.execute("CREATE TABLE people(id TEXT PRIMARY KEY, name TEXT)")
+    conn.execute("INSERT INTO people(id, name) VALUES ('r1', 'R1')")
+    conn.execute("INSERT INTO people(id, name) VALUES ('r2', 'R2')")
+    conn.commit()
+    conn.close()
+    result = backup.import_from_folder(src)
+    assert result["people"] == 2
+    assert result["families"] == 0
+    assert result["needs_restart"] is True
+
+
+# ---------- zip-slip: варианты имён записей ----------
+
+
+def test_zip_slip_absolute_path_rejected(temp_db, tmp_path):
+    """Абсолютный путь в записи архива (платформенно-независимо: путь из
+    tempfile.gettempdir()) — reject до распаковки, файл нигде не создан."""
+    db = temp_db
+    db.init_db()
+    evil = str(Path(os.path.join(tempfile.gettempdir(), "kinledger-evil-abs.txt")))
+    archive = tmp_path / "abs.kinbackup"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr(
+            "manifest.json",
+            json.dumps({"app_version": familytree.__version__, "counts": {}}),
+        )
+        zf.writestr("kinledger.db", b"fake")
+        zf.writestr(evil, b"boom")
+    with pytest.raises(backup.BackupError, match="unsafe path"):
+        backup.import_from_archive(archive)
+    assert not Path(evil).exists()
+    assert _ids(db, "people") == set()
+
+
+@pytest.mark.skipif(
+    sys.platform != "win32", reason="семантика drive/обратных слэшей pathlib — Windows"
+)
+def test_zip_slip_windows_variants_rejected(temp_db, tmp_path):
+    """Windows-варианты zip-slip: обратные слеши с '..' и буквы дисков
+    (C:\\ и C:/) — reject до распаковки; ни один файл не создан."""
+    db = temp_db
+    db.init_db()
+    for idx, bad in enumerate(("data\\..\\evil.txt", "C:\\evil.txt", "C:/evil.txt")):
+        archive = tmp_path / f"win-{idx}.kinbackup"
+        with zipfile.ZipFile(archive, "w") as zf:
+            zf.writestr(
+                "manifest.json",
+                json.dumps({"app_version": familytree.__version__, "counts": {}}),
+            )
+            zf.writestr("kinledger.db", b"fake")
+            zf.writestr(bad, b"boom")
+        with pytest.raises(backup.BackupError, match="unsafe path"):
+            backup.import_from_archive(archive)
+    assert not (db.DATA_DIR.parent / "evil.txt").exists()
+    assert not Path("C:\\evil.txt").exists()
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "Known bug (24.12.2026): пустое имя записи zip не покрыто guard'ом "
+        "_safe_extract — zipfile.extractall бросает ValueError "
+        "('Empty filename'), эндпоинт отвечает 500 вместо 400. Proposed fix: "
+        "в guard добавить 'not name' -> BackupError 'unsafe path'. "
+        "Строго xfail: после фикса маркер снять (XPASS укажет)."
+    ),
+)
+def test_zip_slip_empty_entry_name_rejected(temp_db, tmp_path):
+    """Пустое имя записи ('' в zip) — должно отклоняться как unsafe path
+    (сейчас: ValueError из extractall -> 500; см. reason)."""
+    db = temp_db
+    db.init_db()
+    _seed(db, people_photos=[("p1", None)])
+    archive = tmp_path / "empty-name.kinbackup"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr(
+            "manifest.json",
+            json.dumps({"app_version": familytree.__version__, "counts": {}}),
+        )
+        zf.writestr("kinledger.db", b"fake")
+        zf.writestr("", b"empty-name")
+    with pytest.raises(backup.BackupError, match="unsafe path"):
+        backup.import_from_archive(archive)
+    assert _ids(db, "people") == {"p1"}
