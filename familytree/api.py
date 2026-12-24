@@ -1046,7 +1046,10 @@ def backup_inspect(body: BackupInspectBody) -> dict[str, Any]:
     try:
         return backup.inspect_archive(Path(path).expanduser())
     except backup.BackupError as exc:
-        raise ApiError(400, str(exc))# ------------------------------------------------- корень: frontend/статика
+        raise ApiError(400, str(exc))
+
+
+# ------------------------------------------------- корень: frontend/статика
 
 class _NoCacheStaticFiles(StaticFiles):
     """Статика с принудительной ревалидацией: Cache-Control: no-cache.
