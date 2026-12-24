@@ -613,3 +613,34 @@ def test_main_banner_server_mode_marker_verbatim(launcher, monkeypatch):
     log_text = _read_launcher_log(launcher)
     assert "[Kin Ledger] Close this window to stop the server." in log_text
     assert dialogs == []  # server-режим: диалог не показан
+
+
+# ---------------------------------------------------------------------------
+# EXE-смоук 0.2.1: js_api-мост не должен публиковать окно pywebview
+# ---------------------------------------------------------------------------
+
+
+def test_desktop_window_attached_privately(launcher, monkeypatch):
+    """Окно прикрепляется к js_api как `_window` (leading '_'), НЕ публично.
+
+    pywebview 6.2.1 util.get_functions рекурсивно обходит все публичные
+    не-callable атрибуты js_api с __module__ — публичный `window` (0.2.1)
+    уводил обход в Window → WebView2 COM (AccessibilityObject...) до
+    RecursionError и лавины error-лога на каждый запуск EXE (EXE-смоук
+    0.2.1, 24.12.2026). get_functions пропускает имена с leading '_' —
+    окно остаётся видимым только коду ланчера (create_file_dialog)."""
+    calls = _fake_webview_module(monkeypatch)
+
+    launcher.run_desktop_window("http://x", _FakeServer(), _FakeThread())
+
+    _args, kwargs = calls["create_window"][0]
+    api = kwargs["js_api"]
+    assert api._window is not None  # окно прикреплено — диалоги работают
+    for name in dir(api):
+        if name.startswith('_'):
+            continue
+        attr = getattr(api, name)
+        assert callable(attr) or not hasattr(attr, '__module__'), (
+            f"публичный не-callable атрибут js_api {name!r}: pywebview "
+            "get_functions уйдёт в рекурсию по нему (EXE-смоук 0.2.1)"
+        )

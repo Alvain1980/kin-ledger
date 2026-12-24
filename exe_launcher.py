@@ -479,7 +479,12 @@ class _DesktopJsApi:
 
     # Нативные диалоги (backup, пункт B): create_file_dialog вызывается на
     # объекте окна — run_desktop_window прикрепит окно после create_window.
-    window = None
+    # Префикс '_' обязателен: pywebview 6.2.1 (util.get_functions) рекурсивно
+    # обходит все публичные не-callable атрибуты js_api — публичный `window`
+    # уводил обход в Window → WebView2 COM (AccessibilityObject...) до
+    # RecursionError и лавины error-лога (EXE-смоук 0.2.1, 24.12.2026).
+    # get_functions пропускает атрибуты с leading '_' — окно невидимо для моста.
+    _window = None
 
     def get_token(self) -> str | None:
         """Актуальный токен сервера; None — если токена нет или ошибка.
@@ -501,9 +506,9 @@ class _DesktopJsApi:
 
     def _pick_path(self, dialog_type, **kwargs):
         """Открыть нативный диалог; пустой результат → None (отмена пользователем)."""
-        if self.window is None:
+        if self._window is None:
             raise RuntimeError("desktop window is not ready")
-        result = self.window.create_file_dialog(dialog_type, **kwargs)
+        result = self._window.create_file_dialog(dialog_type, **kwargs)
         if not result:
             return None
         if isinstance(result, (list, tuple)):
@@ -625,8 +630,10 @@ def run_desktop_window(url: str, server, thread) -> bool:
             js_api=js_api,
         )
         # Нативные backup-диалоги (пункт B): create_file_dialog вызывается на
-        # объекте окна — прикрепляем окно к api после создания.
-        js_api.window = window
+        # объекте окна — прикрепляем окно к api после создания. Имя '_window'
+        # (с подчёркиванием) — чтобы pywebview не обходил окно при генерации
+        # JS-моста (util.get_functions рекурсивно идёт по публичным атрибутам).
+        js_api._window = window
 
         stop_watch = threading.Event()
 
