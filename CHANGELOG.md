@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.2.1] - Unreleased
 
+### Added
+
+- **Backup service** (`familytree/backup.py`): export of all data to a
+  `.kinbackup` zip archive (manifest.json + database snapshot + only the
+  media files referenced by the database, missing files are recorded in
+  `counts.media_missing`), archive inspection without full extraction
+  (zip integrity + manifest for the UI preview), and import with a version
+  guard — an archive from a newer app version is rejected. Import replaces
+  the current database in place (sqlite backup API, safe while the server is
+  running) after creating a safety backup
+  (`backups/kinledger.db.pre-import-<ts>`); media is overlaid onto
+  `data/media/` without deleting extra files. Additionally: import from a
+  folder of an existing installation (v0.1.0–0.2.0, including the legacy
+  `familytree.db` name) with the source kept strictly read-only.
+
 ### Changed
 
 - **Database file renamed** `familytree.db` → `kinledger.db`. Existing
