@@ -24,9 +24,18 @@
 //
 // Storage-safe: весь доступ к window — в try/catch (приватный режим/iframe).
 
-/** js_api-поверхность ланчера (_DesktopJsApi): только get_token. */
+/** js_api-поверхность ланчера (_DesktopJsApi): get_token + backup (feat/data-backup, пункт B). */
 export interface DesktopApi {
   get_token: () => unknown
+}
+
+/** Backup-методы js_api (_DesktopJsApi, пункт B волны feat/data-backup):
+ * нативные диалоги pywebview + сервис backup.py. Результаты — dict
+ * {"ok": ...} (контракт «методы не бросают наружу»). */
+export interface DesktopBackupApi {
+  backup_export: () => Promise<unknown>
+  backup_import_archive: () => Promise<unknown>
+  backup_import_folder: () => Promise<unknown>
 }
 
 interface PywebviewWindow extends Window {
@@ -143,4 +152,20 @@ export function getDesktopToken(opts: DesktopTokenOptions = {}): Promise<string 
       if (Date.now() >= graceDeadline) finish(null)
     }, POLL_INTERVAL_MS)
   })
+}
+
+/** Текущий api с backup-методами; null — не десктоп-окно / api ещё не
+ * инжекчен / методов нет. Детект — тот же паттерн, что у getDesktopToken
+ * (window.pywebview, W10): обычный браузер объект не получает → null. */
+export function getDesktopBackupApi(): DesktopBackupApi | null {
+  try {
+    if (typeof window === 'undefined') return null
+    const api = (window as PywebviewWindow).pywebview?.api as
+      | (DesktopApi & Partial<DesktopBackupApi>)
+      | undefined
+    if (!api || typeof api.backup_export !== 'function') return null
+    return api as DesktopBackupApi
+  } catch {
+    return null
+  }
 }

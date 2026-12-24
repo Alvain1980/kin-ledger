@@ -16,8 +16,19 @@
 // дефолт app.css и применение настройки не разъезжались.
 
 import { useEffect, useRef, useState } from 'react'
+import {
+  browserExport,
+  browserImport,
+  browserInspect,
+  triggerBlobDownload,
+  treeCounts,
+  type BackupImportResult,
+  type DesktopExportResult,
+  type DesktopImportResult,
+} from '../backupClient'
 import { authFetch, clearToken, setToken } from '../api/token'
-import type { AuthTokenStatus, UiFontFamily, UiSettings } from '../api/types'
+import type { AuthTokenStatus, TreeResponse, UiFontFamily, UiSettings } from '../api/types'
+import { getDesktopBackupApi } from '../desktop'
 import { useLang, type Lang } from '../i18n'
 import ConfirmDialog from './ConfirmDialog'
 import { errMessage, showToast } from './Toasts'
@@ -180,6 +191,139 @@ export default function SettingsDrawer({ open, settings, onPatch, onClose }: Set
     } finally {
       setTokenBusy(false)
       setConfirmKind(null)
+    }
+  }
+
+  // ---------- Данные (feat/data-backup, пункт C) ----------
+  // Экспорт/импорт через backupClient (browser HTTP) или js_api-мост
+  // desktop.ts (нативные диалоги pywebview). Desktop-детект — тот же
+  // паттерн window.pywebview, что у W10 desktopAuth: проверяем при каждом
+  // открытии drawer'а (к моменту открытия окна api уже инжекчен).
+  const [dataDesktop, setDataDesktop] = useState(false)
+  const [backupBusy, setBackupBusy] = useState(false)
+  const [importPath, setImportPath] = useState('')
+  // Подтверждение импорта: preview — текст «сейчас → в архиве» (archive);
+  // folder идёт без инспекции (у папки нет манифеста) — общий текст.
+  const [importConfirm, setImportConfirm] = useState<{
+    mode: 'archive' | 'folder'
+    path: string
+    preview: string | null
+  } | null>(null)
+
+  useEffect(() => {
+    if (open) {
+      setDataDesktop(getDesktopBackupApi() !== null)
+      setImportPath('')
+      setImportConfirm(null)
+    }
+  }, [open])
+
+  /** Результат импорта (desktop js_api и browser-HTTP — общая форма). */
+  function handleImportResult(res: DesktopImportResult | BackupImportResult) {
+    if (!('ok' in res) || res.ok) {
+      const ok = res as BackupImportResult
+      showToast(
+        t('settings.dataImportDone', {
+          people: ok.people ?? 0,
+          families: ok.families ?? 0,
+          media: ok.media ?? 0,
+        }),
+      )
+      if (ok.needs_restart) showToast(t('settings.dataRestartRequired'), 'error')
+      return
+    }
+    // Отмена нативного диалога — НЕ ошибка: тихо, без тоста.
+    if (res.cancelled) return
+    showToast(res.error ?? t('settings.dataImportFailed'), 'error')
+  }
+
+  /** Экспорт: desktop → js_api.backup_export (SAVE-диалог); browser → download. */
+  async function doExport() {
+    setBackupBusy(true)
+    try {
+      const api = getDesktopBackupApi()
+      if (api) {
+        const res = (await api.backup_export()) as DesktopExportResult
+        if (res.ok) {
+          showToast(t('settings.dataExportSaved', { path: res.path ?? '' }))
+          const missing = res.manifest?.counts?.media_missing ?? []
+          if (missing.length > 0) {
+            showToast(t('settings.dataMediaMissing', { count: missing.length }), 'error')
+          }
+        } else if (!res.cancelled) {
+          showToast(res.error ?? t('settings.dataExportFailed'), 'error')
+        }
+        return
+      }
+      const { filename, blob } = await browserExport()
+      triggerBlobDownload(blob, filename)
+      showToast(t('settings.dataExportDone'))
+    } catch (err) {
+      showToast(errMessage(err), 'error')
+    } finally {
+      setBackupBusy(false)
+    }
+  }
+
+  /** Browser, архив: inspect → превью «сейчас → в архиве» → подтверждение. */
+  async function doImportArchive(path: string) {
+    setBackupBusy(true)
+    try {
+      const inspected = await browserInspect(path)
+      if (!inspected.zip_ok || !inspected.manifest) {
+        showToast(t('settings.dataInspectFailed'), 'error')
+        return
+      }
+      // X/Y «сейчас» — через GET /api/tree (эндпоинта /api/people нет):
+      // люди = people + isolated, семьи = families.
+      const treeRes = await authFetch('/api/tree')
+      const tree = treeRes.ok ? ((await treeRes.json()) as TreeResponse) : null
+      const cur = treeCounts(tree)
+      const preview = t('settings.dataImportPreview', {
+        people: cur.people,
+        families: cur.families,
+        arcPeople: inspected.manifest.counts?.people ?? 0,
+        arcFamilies: inspected.manifest.counts?.families ?? 0,
+      })
+      setImportConfirm({ mode: 'archive', path, preview })
+    } catch (err) {
+      showToast(errMessage(err), 'error')
+    } finally {
+      setBackupBusy(false)
+    }
+  }
+
+  /** Подтверждённый импорт (browser): POST /api/backup/import. */
+  async function doImportConfirmed() {
+    if (!importConfirm) return
+    const { mode, path } = importConfirm
+    setImportConfirm(null)
+    setBackupBusy(true)
+    try {
+      const res = await browserImport(mode, path)
+      handleImportResult({ ok: true, ...res })
+    } catch (err) {
+      showToast(errMessage(err), 'error')
+    } finally {
+      setBackupBusy(false)
+    }
+  }
+
+  /** Desktop: нативный диалог (OPEN/FOLDER) → сервис backup.py. */
+  async function doImportDesktop(kind: 'archive' | 'folder') {
+    const api = getDesktopBackupApi()
+    if (!api) return
+    setBackupBusy(true)
+    try {
+      const res =
+        kind === 'archive'
+          ? ((await api.backup_import_archive()) as DesktopImportResult)
+          : ((await api.backup_import_folder()) as DesktopImportResult)
+      handleImportResult(res)
+    } catch (err) {
+      showToast(errMessage(err), 'error')
+    } finally {
+      setBackupBusy(false)
     }
   }
 
@@ -442,6 +586,89 @@ export default function SettingsDrawer({ open, settings, onPatch, onClose }: Set
           </div>
           <p className="settings-hint">{t('settings.openSource')}</p>
         </Section>
+
+        <Section title={t('settings.data')}>
+          <p className="settings-hint">{t('settings.dataHint')}</p>
+
+          {/* Экспорт: desktop — SAVE-диалог + build_export; browser —
+              download .kinbackup (имя из Content-Disposition). */}
+          <div className="settings-token-actions">
+            <button
+              type="button"
+              className="btn btn-black btn-sm"
+              disabled={backupBusy}
+              onClick={() => void doExport()}
+            >
+              {t('settings.dataExport')}
+            </button>
+          </div>
+
+          {/* Импорт: замена текущих данных (safety-бэкап создаётся сервером).
+              Desktop — нативные OPEN/FOLDER-диалоги; browser — ввод пути,
+              инспекция архива с превью и подтверждение. */}
+          <div className="settings-token">
+            <div className="settings-row settings-row-head">
+              <span className="settings-label">{t('settings.dataImport')}</span>
+            </div>
+            <p className="settings-hint">{t('settings.dataImportHint')}</p>
+
+            {dataDesktop ? (
+              <div className="settings-token-actions">
+                <button
+                  type="button"
+                  className="btn btn-outline btn-sm"
+                  disabled={backupBusy}
+                  onClick={() => void doImportDesktop('archive')}
+                >
+                  {t('settings.dataImportArchive')}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-outline btn-sm"
+                  disabled={backupBusy}
+                  onClick={() => void doImportDesktop('folder')}
+                >
+                  {t('settings.dataImportFolder')}
+                </button>
+              </div>
+            ) : (
+              <>
+                <input
+                  type="text"
+                  className="input"
+                  value={importPath}
+                  placeholder={t('settings.dataImportPath')}
+                  aria-label={t('settings.dataImportPath')}
+                  onChange={(e) => setImportPath(e.target.value)}
+                />
+                <div className="settings-token-actions">
+                  <button
+                    type="button"
+                    className="btn btn-outline btn-sm"
+                    disabled={backupBusy || importPath.trim().length === 0}
+                    onClick={() => void doImportArchive(importPath.trim())}
+                  >
+                    {t('settings.dataImportArchive')}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-outline btn-sm"
+                    disabled={backupBusy || importPath.trim().length === 0}
+                    onClick={() =>
+                      setImportConfirm({
+                        mode: 'folder',
+                        path: importPath.trim(),
+                        preview: null,
+                      })
+                    }
+                  >
+                    {t('settings.dataImportFolder')}
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </Section>
       </div>
 
       {/* Подтверждения опасных операций с ключом: генерация (auth включится
@@ -470,6 +697,25 @@ export default function SettingsDrawer({ open, settings, onPatch, onClose }: Set
             void (confirmKind === 'generate' ? doGenerate() : doDelete())
           }}
           onCancel={() => setConfirmKind(null)}
+        />
+      )}
+
+      {/* Подтверждение импорта (замена текущих данных): для архива —
+          превью «сейчас → в архиве», для папки — общий текст. */}
+      {importConfirm && (
+        <ConfirmDialog
+          label={t('settings.dataImportConfirmTitle')}
+          text={
+            <>
+              {importConfirm.preview && <p>{importConfirm.preview}</p>}
+              <p>{t('settings.dataImportConfirmText')}</p>
+            </>
+          }
+          confirmLabel={t('settings.dataImportConfirm')}
+          danger
+          busy={false}
+          onConfirm={() => void doImportConfirmed()}
+          onCancel={() => setImportConfirm(null)}
         />
       )}
     </aside>

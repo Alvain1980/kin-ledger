@@ -29,6 +29,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   SAVE/OPEN/FOLDER dialogs via `window.pywebview.create_file_dialog`
   (`backup_export` / `backup_import_archive` / `backup_import_folder`
   js_api methods returning `{"ok": ...}` dicts).
+- **Data section in Settings** (Web UI and desktop): export button
+  (desktop: native SAVE dialog via `backup_export`; browser: `.kinbackup`
+  download through `GET /api/backup/export`) and an import block with two
+  entries — «From .kinbackup archive» and «From old version folder»
+  (desktop: native OPEN/FOLDER dialogs; browser: path input with an
+  inspect preview «now → in archive» via `GET /api/tree` and a confirmation
+  dialog before `POST /api/backup/import`). Dialog cancellation is treated
+  as a silent no-op, not an error; `needs_restart` shows a restart prompt;
+  missing-on-disk media files are reported as a warning with their count.
+  All strings go through the i18n system (ru/en).
 
 ### Changed
 
