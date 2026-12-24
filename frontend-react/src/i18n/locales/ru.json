@@ -74,6 +74,7 @@
   "settings.about": "О проекте",
   "settings.appName": "Родовое",
   "settings.tagline": "семейное древо под контролем",
+  "settings.version": "Версия",
   "settings.openSource": "Открытый исходный код · свободно расширяй своё древо",
   "settings.data": "Данные",
   "settings.dataHint": "Полный бэкап древа: база данных и медиафайлы в одном архиве .kinbackup.",

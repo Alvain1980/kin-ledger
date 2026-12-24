@@ -34,6 +34,8 @@ import time
 from pathlib import Path
 
 import httpx
+
+import familytree
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -164,6 +166,7 @@ def test_localhost_no_token_open(server_factory):
         "network_mode": False,
         "auth_required": False,
         "token_source": None,
+        "version": familytree.__version__,
     }
 
     # файл токена НЕ создавался (localhost без env → файл игнорируется)
@@ -200,6 +203,7 @@ def test_env_token_required_on_api_and_mcp(server_factory):
         "network_mode": False,
         "auth_required": True,
         "token_source": "env",
+        "version": familytree.__version__,
     }
 
     # /mcp без заголовка → 401 (auth раньше гейта mcp_enabled)
@@ -268,6 +272,7 @@ def test_network_autogen_token_file(server_factory):
         "network_mode": True,
         "auth_required": True,
         "token_source": "file",
+        "version": familytree.__version__,
     }
 
     # статика фронта публична (index.html отдаётся без токена)
@@ -380,6 +385,7 @@ def test_localhost_file_token_required():
             "network_mode": False,
             "auth_required": True,
             "token_source": "file",
+            "version": familytree.__version__,
         }
 
         # GET /api/auth/token: source=file
@@ -419,6 +425,7 @@ def test_api_meta_token_source(server_factory):
         "network_mode": False,
         "auth_required": True,
         "token_source": "env",
+        "version": familytree.__version__,
     }
     body = m.json()
     assert "token" not in body, "публичный /api/meta не должен раскрывать значение токена"
@@ -432,6 +439,7 @@ def test_api_meta_token_source(server_factory):
         "network_mode": False,
         "auth_required": False,
         "token_source": None,
+        "version": familytree.__version__,
     }
 
     # файл ключа (live-генерация через настройки) → source='file'
@@ -446,6 +454,7 @@ def test_api_meta_token_source(server_factory):
         "network_mode": False,
         "auth_required": True,
         "token_source": "file",
+        "version": familytree.__version__,
     }
     assert file_token not in m.text, "значение файлового токена просочилось в /api/meta"
 
@@ -587,3 +596,28 @@ def test_network_delete_token_forbidden_409(server_factory):
     assert r.status_code == 401, r.text
     r = httpx.get(f"{base}/api/tree", headers=_bearer(token2), timeout=5)
     assert r.status_code == 200, r.text
+
+
+# ------------------------------------------------- версия приложения в /api/meta
+
+def test_meta_version_in_process(temp_db, monkeypatch):
+    """In-process (24.12.2026): /api/meta.version == familytree.__version__ —
+    ЕДИНСТВЕННЫЙ источник версии для UI (блок «О проекте»); FastAPI(version=)
+    в app.py берёт ту же константу. Токен-файл указывает в несуществующий путь:
+    auth_required=False детерминирован (прод-каталог не читается)."""
+    from fastapi.testclient import TestClient
+
+    from familytree import config as configmod
+    from familytree.app import create_app
+
+    monkeypatch.setattr(
+        configmod, "TOKEN_FILE", temp_db.DATA_DIR / "no-such-token-file"
+    )
+    with TestClient(create_app()) as client:
+        m = client.get("/api/meta")
+        assert m.status_code == 200, m.text
+        body = m.json()
+        assert body["version"] == familytree.__version__
+        # и это не единственное поле — остальной контракт meta не сломан
+        assert body["auth_required"] is False
+        assert body["token_source"] is None

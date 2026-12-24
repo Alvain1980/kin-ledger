@@ -11,6 +11,8 @@ import uuid
 from pathlib import Path
 from typing import Any, Optional
 
+import familytree
+
 from fastapi import APIRouter, FastAPI, File, Form, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ValidationError
@@ -223,12 +225,17 @@ def meta(request: Request) -> dict[str, Any]:
     хинт TokenGate подсказывает пользователю ГДЕ взять ключ (файл в
     %APPDATA%\\KinLedger либо env KINLEDGER_TOKEN), не угадывая наугад.
     ЗНАЧЕНИЕ токена сюда НЕ попадает — только источник (публичный маршрут).
+
+    version (24.12.2026): версия приложения из familytree.__version__ —
+    ЕДИНСТВЕННЫЙ источник версии для UI (блок «О проекте»); FastAPI(version=)
+    в app.py берёт её же, EXE-ресурс генерируется из неё в build_exe.py.
     """
     token, source = request.app.state.token_provider.current()
     return {
         "network_mode": bool(request.app.state.network_mode),
         "auth_required": token is not None,
         "token_source": source,
+        "version": familytree.__version__,
     }
 
 

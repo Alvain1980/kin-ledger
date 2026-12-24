@@ -3069,6 +3069,13 @@ button.feed-rel-chip:hover {
   color: var(--accent);
 }
 
+.settings-about-version {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
 /* Мобильный режим: панель настроек — full-screen sheet (образец
    PersonDrawer @media max-width:767px; кнопка-крестик и Esc — закрытие). */
 @media (max-width: 767px) {

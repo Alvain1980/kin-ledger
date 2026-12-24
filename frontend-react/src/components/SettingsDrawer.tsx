@@ -59,9 +59,12 @@ interface SettingsDrawerProps {
   /** Успешный импорт (additive): родитель обновляет список деревьев — новые
    * деревья сразу видны в TreeSwitcher (feat/import-as-new-tree). */
   onImported?: () => void
+  /** Версия приложения из /api/meta (единый источник, 24.12.2026): блок
+   * «О проекте». null/undefined (meta не загрузилась) — строка версии скрыта. */
+  version?: string | null
 }
 
-export default function SettingsDrawer({ open, settings, onPatch, onClose, onImported }: SettingsDrawerProps) {
+export default function SettingsDrawer({ open, settings, onPatch, onClose, onImported, version }: SettingsDrawerProps) {
   const { lang, setLang, t, locales } = useLang()
 
   // ---------- Слайдеры: локальный state + дебаунс-патч ----------
@@ -619,6 +622,13 @@ export default function SettingsDrawer({ open, settings, onPatch, onClose, onImp
           <div>
             <p className="settings-about-name">{t('settings.appName')}</p>
             <p className="settings-about-tagline">{t('settings.tagline')}</p>
+            {/* Версия из /api/meta (единый источник familytree.__version__,
+                24.12.2026): не хардкод — сервер мог обновиться. */}
+            {version && (
+              <p className="settings-about-version">
+                {t('settings.version')}: {version}
+              </p>
+            )}
           </div>
           <p className="settings-hint">{t('settings.openSource')}</p>
         </Section>

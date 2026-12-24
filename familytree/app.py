@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+
+import familytree
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -98,7 +100,7 @@ def create_app() -> FastAPI:
         async with mcp.session_manager.run():
             yield
 
-    app = FastAPI(title="FamilyTree API", version="0.2.2", lifespan=lifespan)
+    app = FastAPI(title="FamilyTree API", version=familytree.__version__, lifespan=lifespan)
 
     # Security-слой (21.12.2026, дельта 22.12.2026): единый bearer-токен.
     # TokenProvider определяет актуальный токен на каждый запрос (env → файл,

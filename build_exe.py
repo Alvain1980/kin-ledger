@@ -4,19 +4,24 @@
   1. frontend-react: npm run build (tsc --noEmit && vite build) → свежий dist/.
   2. Проверка backend-runtime-зависимостей (requirements.txt) и PyInstaller;
      при отсутствии — pip install (PyInstaller — запиненная версия PYINSTALLER_PIN).
-  3. PyInstaller: вся конфигурация сборки — в KinLedger.spec (каноническая
+  3. Синхронизация version-ресурса: version_info.txt ГЕНЕРИРУЕТСЯ из
+     familytree.__version__ (единый источник версии) перед запуском PyInstaller
+     — версия EXE не может отстать от __version__ при bump (24.12.2026).
+  4. PyInstaller: вся конфигурация сборки — в KinLedger.spec (каноническая
      отслеживаемая конфигурация, W6): onefile, windowed (console=False — логи
-     в DATA_DIR/launcher.log, W4), version-ресурс version_info.txt, dist
-     фронтенда вкладывается по относительному пути frontend-react/dist (внутри
-     _MEIPASS резолвится как PROJECT_ROOT/frontend-react/dist — см.
-     familytree/config.py), collect-submodules для uvicorn/mcp/anyio
-     (динамические импорты) и data-файлы webview (js/). CLI-аргументы PyInstaller
+     в DATA_DIR/launcher.log, W4), version-ресурс version_info.txt (сгенерирован
+     на шаге 3), dist фронтенда вкладывается по относительному пути
+     frontend-react/dist (внутри _MEIPASS резолвится как
+     PROJECT_ROOT/frontend-react/dist — см. familytree/config.py),
+     collect-submodules для uvicorn/mcp/anyio (динамические импорты) и
+     data-файлы webview (js/). CLI-аргументы PyInstaller
      (--onefile/--console/--add-data/...) из этого скрипта убраны.
-  4. Проверка dist/KinLedger.exe, путь и размер.
+  5. Проверка dist/KinLedger.exe, путь и размер.
 
 Запуск: python build_exe.py   (из корня kin-ledger)
 """
 
+import re
 import shutil
 import subprocess
 import sys
@@ -87,6 +92,89 @@ def check_pyinstaller() -> None:
     run([sys.executable, "-m", "pip", "install", PYINSTALLER_PIN])
 
 
+# Шаблон version-ресурса Windows: структура как в каноническом
+# version_info.txt (FFI-кортеж + StringTable 040904b0), версия подставляется
+# из familytree.__version__. Генерация — ЕДИНСТВЕННЫЙ способ получить этот
+# файл: при bump __version__ EXE-ресурс не отстаёт (24.12.2026).
+_VERSION_INFO_TEMPLATE = """# UTF-8
+#
+# For more details about fixed file info 'ffi' see:
+# http://msdn.microsoft.com/en-us/library/ms646997.aspx
+VSVersionInfo(
+  ffi=FixedFileInfo(
+    # filevers and prodvers should be always a tuple with four items: (1, 2, 3, 4)
+    # Set to 0, 0, 0, 1 to indicate a development version
+    filevers=({filevers}),
+    prodvers=({prodvers}),
+    # Contains a bitmask that specifies the valid bits 'flags'r
+    mask=0x3f,
+    # Contains a bitmask that specifies the Boolean attributes of the file.
+    flags=0x0,
+    # The operating system for which this file was designed.
+    # 0x4 - NT and there is no need to change it.
+    OS=0x40004,
+    # The general type of file.
+    # 0x1 - the file is an application.
+    fileType=0x1,
+    # The function of the file.
+    # 0x0 - the function is not defined for this fileType
+    subtype=0x0,
+    # Creation date and time stamp.
+    date=(0, 0)
+    ),
+  kids=[
+    StringFileInfo(
+      [
+      StringTable(
+        '040904b0',
+        [StringStruct('FileDescription', 'Kin Ledger — семейное дерево'),
+        StringStruct('FileVersion', '{file_version}'),
+        StringStruct('InternalName', 'KinLedger'),
+        StringStruct('OriginalFilename', 'KinLedger.exe'),
+        StringStruct('ProductName', 'Kin Ledger'),
+        StringStruct('ProductVersion', '{product_version}')])
+      ]),
+    VarFileInfo([VarStruct('Translation', [1033, 1200])])
+  ]
+)"""
+
+
+def sync_version_info() -> None:
+    """Сгенерировать version_info.txt из familytree.__version__ (единый источник).
+
+    __version__ вида 'X.Y.Z' → FFI-кортежи (X, Y, Z, 0) и строки 'X.Y.Z.0'.
+    Файл ПЕРЕЗАПИСЫВАЕТСЯ на каждой сборке: версия ресурса EXE всегда равна
+    __version__, отставание при bump исключено. Неразобранная версия —
+    фатальная ошибка сборки (не собираем EXE со СТАРОЙ версией молча).
+    """
+    sys.path.insert(0, str(ROOT))
+    try:
+        import familytree
+    except ImportError as exc:
+        raise SystemExit(
+            f"[build] Не удалось импортировать familytree ({exc}) — "
+            "version_info.txt не сгенерирован."
+        ) from exc
+    m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:[.\-+].*)?", familytree.__version__.strip())
+    if not m:
+        raise SystemExit(
+            f"[build] familytree.__version__ = {familytree.__version__!r} не "
+            "разбирается как 'X.Y.Z' — version_info.txt не сгенерирован "
+            "(сборка остановлена, чтобы EXE не ушёл со СТАРОЙ версией)."
+        )
+    parts = (int(m.group(1)), int(m.group(2)), int(m.group(3)), 0)
+    dotted = ".".join(str(p) for p in parts)
+    content = _VERSION_INFO_TEMPLATE.format(
+        filevers=", ".join(str(p) for p in parts),
+        prodvers=", ".join(str(p) for p in parts),
+        file_version=dotted,
+        product_version=dotted,
+    )
+    version_file = ROOT / "version_info.txt"
+    version_file.write_text(content, encoding="utf-8")
+    print(f"[build] version_info.txt сгенерирован из familytree.__version__ = {dotted}.")
+
+
 def human_size(n: int) -> str:
     for unit in ("Б", "КБ", "МБ", "ГБ"):
         if n < 1024 or unit == "ГБ":
@@ -108,13 +196,16 @@ def main() -> None:
     check_backend_deps()
     check_pyinstaller()
 
-    # 3. PyInstaller: конфигурация — в KinLedger.spec (канон, W6).
+    # 3. Version-ресурс EXE из единого источника версии (familytree.__version__).
+    sync_version_info()
+
+    # 4. PyInstaller: конфигурация — в KinLedger.spec (канон, W6).
     run(
         [sys.executable, "-m", "PyInstaller", "KinLedger.spec", "--noconfirm", "--clean"],
         cwd=ROOT,
     )
 
-    # 4. Проверка результата.
+    # 5. Проверка результата.
     if not EXE.exists():
         raise SystemExit(f"[build] ОШИБКА: {EXE} не появился.")
     size = EXE.stat().st_size

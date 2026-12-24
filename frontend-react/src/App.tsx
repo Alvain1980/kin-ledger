@@ -467,6 +467,7 @@ export default function App() {
         onPatch={(patch) => void patchSettings(patch)}
         onClose={() => setSettingsOpen(false)}
         onImported={handleDataImported}
+        version={meta?.version ?? null}
       />
       <ToastStack />
     </div>
