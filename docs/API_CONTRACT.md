@@ -3,7 +3,7 @@
 > **Единый источник истины** по REST API.
 > Стек: Python 3.14 + FastAPI + SQLite (метаданные). Порт **8770** (env `KINLEDGER_PORT`, legacy `FAMILYTREE_PORT`), host `127.0.0.1`.
 >
-> **Имя env-переменных (23.12.2026):** приоритет — `KINLEDGER_*`; старые имена `FAMILYTREE_*` (DATA_DIR/PORT/HOST/TOKEN/PROJECT_DIR) поддержаны как legacy-алиасы с тем же поведением. В таблице ниже имя `FAMILYTREE_TOKEN` означает «env-токен» (новое имя — `KINLEDGER_TOKEN`).
+> **Имя env-переменных (23.12.2026):** приоритет — `KINLEDGER_*`; старые имена `FAMILYTREE_*` (DATA_DIR/PORT/HOST/TOKEN/PROJECT_DIR) поддержаны как legacy-алиасы с тем же поведением. Все таблицы и примеры ниже используют `KINLEDGER_*`.
 
 ## Объекты
 
@@ -526,11 +526,11 @@ drawer_test (T1h/T1i — ФИО-дифф и joinNameFields), search_test/graphSe
 
 | Сценарий | Токен |
 |---|---|
-| задан env `FAMILYTREE_TOKEN` | env-токен (приоритетный) |
+| задан env `KINLEDGER_TOKEN` | env-токен (приоритетный) |
 | файл `<DATA_DIR>/token` существует (ручной, сетевой автоген или генерация через настройки) | токен из файла |
 | network-режим (HOST не `127.0.0.1`/`localhost`/`::1`), env и файл пусты | автогенерация при старте (`secrets.token_urlsafe(24)`), сохраняется в `<DATA_DIR>/token`; при перезапуске переиспользуется |
 
-Хост задаётся env `FAMILYTREE_HOST` (дефолт `127.0.0.1`).
+Хост задаётся env `KINLEDGER_HOST` (дефолт `127.0.0.1`).
 
 **Presence токена = auth на всех поверхностях, включая localhost** (решение владельца
 22.12): задан env ЛИБО существует файл — сервер закрыт везде; ни того, ни другого —
@@ -554,7 +554,7 @@ Authorization: Bearer <token>
 
 ### Публичные эндпоинты
 
-- **`GET /api/meta`** — без токена. Ответ: `{"network_mode": bool, "auth_required": bool}`; auth_required — ЖИВОЙ статус провайдера (env или файл на текущий момент), фронт использует для TokenGate и network-баннера.
+- **`GET /api/meta`** — без токена. Ответ: `{"network_mode": bool, "auth_required": bool, "token_source": "env"|"file"|null}`; auth_required — ЖИВОЙ статус провайдера (env или файл на текущий момент), token_source (W10, 24.12.2026) — источник актуального токена для честных хинтов TokenGate (значение токена НЕ раскрывается — маршрут публичный); фронт использует для TokenGate и network-баннера.
 - Статика фронта (`/`, ассеты) — без токена (сам UI не секрет; доступ к данным закрывает auth).
 
 ### Управление ключом (дельта 22.12.2026)
@@ -562,7 +562,7 @@ Authorization: Bearer <token>
 Блок «Ключ доступа» в настройках UI (секция «Интеграция») и те же операции по REST:
 
 - **`GET /api/auth/token`** — статус ключа: `{"token": string|null, "source": "env"|"file"|null, "auth_required": bool}`. Закрыт как остальные `/api/*` при включённом auth (вызывающий уже аутентифицирован); при auth-выключенном сервере открыт.
-- **`POST /api/auth/token`** — генерация/ротация: `secrets.token_urlsafe(24)` → запись в `<DATA_DIR>/token` → печать в консоль в стиле автогена. Действует live, без рестарта. При заданном env `FAMILYTREE_TOKEN` — **409** (env в приоритете, файл игнорируется).
+- **`POST /api/auth/token`** — генерация/ротация: `secrets.token_urlsafe(24)` → запись в `<DATA_DIR>/token` → печать в консоль в стиле автогена. Действует live, без рестарта. При заданном env `KINLEDGER_TOKEN` — **409** (env в приоритете, файл игнорируется).
 - **`DELETE /api/auth/token`** — удаление файла ключа; env-токен не трогается (статус вернётся с `source: "env"` и значением env-ключа). Возвращает новый статус (форма GET). **В сетевом режиме — 409** («Удаление ключа запрещено в сетевом режиме; используйте ротацию»): инвариант P0-2 (23.12.2026) — открытый режим через Web UI/REST в network-режиме недостижим, только ротация. В localhost-режиме — как прежде: ни env, ни файла — сервер снова открыт.
 
 POST/DELETE защищены тем же auth: при presence токена требуют Bearer, при auth-выключенном
@@ -578,3 +578,25 @@ POST/DELETE защищены тем же auth: при presence токена тр
 ### Медиа: `?token=`
 
 `<img>`/`<iframe>`/`<video>`/`<a>` не несут заголовок Authorization — для same-origin URL `/media/…` токен передаётся query-параметром `?token=<token>` (принимается `familytree/auth.py`). Для внешних http(s)-URL и `data:` — не передаётся.
+
+### Desktop EXE: автологин через js_api (W10, 24.12.2026)
+
+EXE-режим (`exe_launcher.py`) открывает pywebview-окно на порту **8888**
+(`KinLedger.ini` в `%APPDATA%\KinLedger`). Его localStorage-профиль
+(`storage_path=DATA_DIR`) отделён от профиля системного браузера, поэтому
+токен, введённый в браузере, в окне отсутствует. Чтобы не показывать TokenGate
+при первом запуске, фронт запрашивает ключ у launcher'а через in-process мост
+pywebview **js_api** — не по HTTP: `GET /api/auth/token` при включённом auth
+закрыт protected-декiderом и без токена недостижим (401).
+
+- **Бэкенд-мост:** `exe_launcher._DesktopJsApi.get_token()` →
+  `config.TokenProvider().current()[0]`; значение токена не пишется ни в URL,
+  ни в консоль, ни в launcher.log; любая ошибка гасится → `null`.
+- **Фронт** (`frontend-react/src/desktop.ts`, `getDesktopToken`): 3-канальный
+  паттерн готовности — fast path (`window.pywebview.api` уже инжекчен) →
+  событие `pywebviewready` → polling `window.pywebview.api` (50 мс); grace
+  1500 мс (нет `window.pywebview` = это браузер → `null`), hard-таймаут
+  5000 мс; промис всегда резолвится (никогда не реджектится).
+- **Сценарий:** токен получен → `setToken` и обычная загрузка; нет токена /
+  401 → обычный TokenGate с честным хинтом (`tokenHint.ts`, приоритет
+  network > file > env; источник — `token_source` из `/api/meta`).

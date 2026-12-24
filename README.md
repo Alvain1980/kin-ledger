@@ -26,14 +26,15 @@ Three ways to run Kin Ledger — from the easiest to the most involved.
 
 ### ① Windows EXE — the easiest way
 
-Download **KinLedger.exe** (~28 MB) from the
-[v0.1.0 release page](https://github.com/Alvain1980/kin-ledger/releases/tag/v0.1.0)
-and double-click it. The server starts and your browser opens automatically at
-**http://localhost:8888**.
+Download **KinLedger.exe** (~30 MB) from the
+[v0.2.0 release page](https://github.com/Alvain1980/kin-ledger/releases/tag/v0.2.0)
+and double-click it. The server starts and the app opens in its own desktop
+window at **http://localhost:8888** (if the desktop window fails to start, your
+browser opens instead).
 
 On the first run a synthetic demo family — the Ivanovs and the Kuznetsovs — is
 seeded automatically. Your data is stored in `%APPDATA%\KinLedger`. To stop the
-server, close its console window.
+server, close the app window.
 
 > **If Windows shows a warning.** SmartScreen is Windows' built-in protection
 > against programs it doesn't recognize. Kin Ledger is a small independent
@@ -126,9 +127,15 @@ manually; to re-seed later: `python -m familytree.seed --reset`.
 ```
 kin-ledger/
   run.py                    # entry point: python run.py → http://127.0.0.1:8770
+  exe_launcher.py           # Windows EXE entry: desktop window (pywebview, :8888) + browser fallback
+  build_exe.py              # EXE build: frontend dist + PyInstaller bundle
+  KinLedger.spec            # PyInstaller spec (slim excludes)
+  version_info.txt          # EXE version resource
+  CHANGELOG.md              # release history
   familytree/               # FastAPI backend
     app.py                  # app assembly: REST + /mcp + static frontend
     api.py                  # REST /api/* routes
+    auth.py                 # bearer-token ASGI wrapper (wrap_auth)
     mcp_server.py           # 23 FastMCP tools (streamable HTTP)
     db.py / models.py       # schema and migrations (SQLite, WAL)
     seed.py                 # synthetic demo family (auto-seed on empty DB)
@@ -140,12 +147,16 @@ kin-ledger/
     src/
       App.tsx               # top bar, Graph ↔ Data switch, toasts
       mermaidGraph.ts       # tree graph construction in mermaid
+      desktop.ts            # pywebview js_api bridge: desktop token auto-login (W10)
+      tokenHint.ts          # TokenGate hint scenarios (network/file/env)
       layout/               # generation rows (couples on one level)
       components/           # MermaidGraph, PersonFeed, drawers, dialogs
       screens/              # DataScreen + person filter
       i18n/                 # ru/en locales + plurals (auto-discovery)
       styles/app.css        # themes (light/dark/print)
     tests/                  # headless unit tests + Playwright QA
+  scripts/
+    ci_smoke.py             # EXE smoke gate (server mode: HTTP + lifecycle)
   docs/                     # API contract, project knowledge
 ```
 
@@ -209,8 +220,8 @@ header; the `?token=` query works only for `/media/*` (see Security).
 
 ## Updating
 
-Updating is `git pull` + restart: then proceed as on first run
-(`python run.py`). User data is not affected by updates.
+Updating is `git pull` + restart (EXE users: download the new release): then
+proceed as on first run (`python run.py`). User data is not affected by updates.
 
 - **Data is preserved**: the database (`data/familytree.db`) and media
   (`data/`) live outside git; updates do not touch them. With a custom
@@ -246,9 +257,11 @@ supported as legacy aliases (since 23.12.2026).
 - The UI keeps the token in localStorage (`familytree:token`) and sends every
   request with `Authorization: Bearer`; on 401 a full-screen key entry appears
   (TokenGate), and when the server is reachable on the network a warning banner
-  is shown. The startup console also prints the LAN addresses the server is
-  reachable at.
-- Protected: `/api/*` (except public `GET /api/meta`), `/mcp`, `/media/*`
+  is shown. In the desktop EXE the key reaches the window automatically through
+  an in-process bridge — no manual entry on first launch. The startup console
+  also prints the LAN addresses the server is reachable at.
+- Protected: `/api/*` (except public `GET /api/meta`, which also reports
+  `network_mode` and `token_source` for the TokenGate hints), `/mcp`, `/media/*`
   (media also accepts the token via `?token=`). Details — in
   [docs/API_CONTRACT.md](docs/API_CONTRACT.md), section «Авторизация».
 

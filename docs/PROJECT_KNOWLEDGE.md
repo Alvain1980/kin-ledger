@@ -35,15 +35,16 @@
 
 | Компонент | Каталог / файл | Роль |
 |-----------|----------------|------|
-| Бэкенд | `familytree/` (`app.py`, `config.py`, `db.py`, `models.py`, `api.py`, `mcp_server.py`, `seed.py`), точка входа `run.py` | FastAPI + uvicorn, REST API, SQLite, роздача статики |
+| Бэкенд | `familytree/` (`app.py`, `config.py`, `db.py`, `models.py`, `api.py`, `auth.py`, `mcp_server.py`, `seed.py`), точка входа `run.py` | FastAPI + uvicorn, REST API, SQLite, роздача статики |
 | MCP-сервер | `familytree/mcp_server.py` | FastMCP, 23 инструмента; монтируется в приложение на `/mcp` (streamable HTTP) |
 | MCP-прокси | `familytree_mcp/mcp_supervisor.py` | stdio-supervisor для opencode: lifecycle `backend_start/status/stop` + прокси инструментов |
+| Desktop EXE | `exe_launcher.py`, `build_exe.py`, `KinLedger.spec`, `version_info.txt` | PyInstaller EXE (порт 8888 из `KINLEDGER.ini`): pywebview-окно + browser-fallback при сбое GUI (W8) + graceful exit (W9); single-instance мьютекс (W5); приёмочный гейт `scripts/ci_smoke.py` (CI: `.github/workflows/ci-smoke.yml`) |
 | Фронт (текущий) | `frontend-react/` | React 19, Vite, TypeScript; граф — **mermaid** |
 | Данные | `data/` (`familytree.db`, `media/<person_id>/`) | создаётся при первом запуске; в git не попадает |
 | Тесты | `tests/` (бэкенд pytest + smoke), `frontend-react/tests/` (юнит), `frontend-react/tests/qa/` и `tests/qa/` (QA-гейты) | см. §5 |
 
 **Фиксированный стек**:
-Python 3.14, FastAPI + uvicorn, SQLite, FastMCP, порт **8770** (override `KINLEDGER_PORT`, legacy `FAMILYTREE_PORT`),
+Python 3.14, FastAPI + uvicorn, SQLite, FastMCP, порт **8770** (override `KINLEDGER_PORT`, legacy `FAMILYTREE_PORT`; EXE-режим — **8888** из `KINLEDGER.ini`),
 host `127.0.0.1`. Медиа — только файлы на диске, в БД — пути/URL (никаких blob'ов, никакого Postgres).
 
 ### 1.2. Как связаны
@@ -311,7 +312,8 @@ const ELK_CONFIG = { nodePlacementStrategy: 'LINEAR_SEGMENTS', considerModelOrde
 | 12 | **Атрибуция детей семьи — два места править вместе** | Чистая функция `familyKinOf(tree, unionId)` (`mermaidGraph.ts` L339–361) и рёбра узел→ребёнок в `buildMermaid` используют ОДНО правило атрибуции (решение 18.12): ребёнок принадлежит семье, только если ОБА партнёра пары входят в parent set ребёнка (`parentSet.has(a) && parentSet.has(b)`); дети с одним родителем из пары — вне круга. Инвариант: состав детей буквально совпадает с рёбрами union→ребёнок. При изменении атрибуции править **оба места**. Регрессия — T15 в `tests/mermaidGraph_test.mjs` (сравнивает как множества: порядок parent_child и рёбер может расходиться). | `mermaidGraph.ts` L330–361; `mermaidGraph_test.mjs` T15 |
 | 13 | **Клик по узлу семьи (коммит `4e48ce4`, 20.12)** | Интерактив — DOM-слушатель в `decorate()` по `[data-ft-union]`, НЕ click-директивы mermaid (текст графа покрыт счётчиками wave1). Union-узел получает nid `U${i}`, i — индекс в массиве `families`. Подсветка: супруги `ftKinSpouse`, дети `ftKinChild`, рёбра spouse↔union и union↔child `ftEdgeKin`, сам узел — якорь `ftCurrent`. Повторный клик снимает выделение; клик после drag-жеста не считается (`suppressClickRef`, `MermaidGraph.tsx` L147/L238). Состояние выбора сбрасывается при смене дерева по **`tree_id`** (не по объекту tree — иначе теряется на reloadTree после мутации внутри дерева, L650–657). A11y: семья выбирается только мышью (mouse-toggle, без Tab/Escape) — by-design по спеке владельца; drawer для семьи не открывается. | `MermaidGraph.tsx` L233–235, L422, L510–648, L650–657; `mermaidGraph.ts` L204 |
 | 14 | **Специфичность CSS состояний union-узла** | Любое динамическое состояние union-узла требует правила `.mermaid-wrap .node.ftUnion.<state> rect` специфичности (0,4,1): базовое `.mermaid-wrap .node.ftUnion rect` (0,3,1, `app.css` L464) стоит ПОСЛЕ общих правил состояний (`ftCurrent` L416, `ftKin*` L432–452) при той же специфичности (0,3,1) — каскад иначе не даёт состоянию проявиться. Правило `.ftUnion.ftCurrent rect` (L482, якорь выбранной семьи) добавлено фикс-раундом №2; `.ftUnion.ftKin rect` — L472. | `styles/app.css` L416, L464–485 |
-| 15 | **Security-слой: где живёт проверка (21.12.2026)** | Единый bearer-токен (env `KINLEDGER_TOKEN` приоритетен; network-режим + пустой env → автоген в `<DATA_DIR>/token`, переиспользуется; localhost без env → auth выключен). Проверка — `familytree/auth.py`: ASGI-обёртка `wrap_auth` (app.py) стоит СНАРУЖИ FastAPI, 401 вычисляется до роутинга и раньше гейта `mcp_enabled` (403) в `_McpMount` — порядок на /mcp: auth → mcp_gate. **Публичны:** `GET /api/meta` (`{"network_mode", "auth_required"}`) и статика фронта. **Закрыты:** `/api/*`, `/mcp`, `/media/*`; для медиа токен также через `?token=` (`<img>`/`<iframe>` не несут headers). Фронт: токен в localStorage `familytree:token`, все запросы через `authFetch` (api/token.ts), 401 → TokenGate; `resolveMediaUrl` добавляет `?token=`. | `familytree/auth.py`, `app.py` (`wrap_auth`, `_make_protected_decider`); `tests/test_auth.py`; `frontend-react/src/api/token.ts` |
+| 15 | **Security-слой: где живёт проверка (21.12.2026)** | Единый bearer-токен (env `KINLEDGER_TOKEN` приоритетен; network-режим + пустой env → автоген в `<DATA_DIR>/token`, переиспользуется; localhost без env → auth выключен). Проверка — `familytree/auth.py`: ASGI-обёртка `wrap_auth` (app.py) стоит СНАРУЖИ FastAPI, 401 вычисляется до роутинга и раньше гейта `mcp_enabled` (403) в `_McpMount` — порядок на /mcp: auth → mcp_gate. **Публичны:** `GET /api/meta` (`{"network_mode", "auth_required", "token_source"}`; token_source — 'env'/'file'/null, источник актуального токена для хинтов TokenGate, значение токена не раскрывается) и статика фронта. **Закрыты:** `/api/*`, `/mcp`, `/media/*`; для медиа токен также через `?token=` (`<img>`/`<iframe>` не несут headers). Фронт: токен в localStorage `familytree:token`, все запросы через `authFetch` (api/token.ts), 401 → TokenGate; `resolveMediaUrl` добавляет `?token=`. Desktop EXE (W10): автологин через js_api-мост (`desktop.ts getDesktopToken` → `_DesktopJsApi.get_token()`), сценарный хинт TokenGate (`tokenHint.ts`: network > file > env). | `familytree/auth.py`, `app.py` (`wrap_auth`, `_make_protected_decider`); `tests/test_auth.py`; `frontend-react/src/api/token.ts`, `src/desktop.ts`, `src/tokenHint.ts` |
+| 16 | **pywebview js_api: гонка готовности + отдельный профиль EXE (W10, 24.12)** | `storage_path=DATA_DIR` → у EXE-окна свой localStorage (токен из браузера недоступен → TokenGate на первом запуске). Готовность js_api: событие `pywebviewready` может выстрелить до подписки фронта, а api инжектится позже → надёжны только fast path + событие + polling `window.pywebview.api` (50 мс); grace 1500 мс (нет `window.pywebview` = браузер), hard-таймаут 5000 мс; промис всегда резолвится. Токен — только in-process (не URL, не консоль, не launcher.log). | `exe_launcher.py` (`_DesktopJsApi`); `frontend-react/src/desktop.ts`; `desktopAuth_test.mjs` |
 
 ---
 
@@ -319,12 +321,12 @@ const ELK_CONFIG = { nodePlacementStrategy: 'LINEAR_SEGMENTS', considerModelOrde
 
 ### 5.1. Юнит-тесты (без сервера и браузера)
 
-Лежат в `frontend-react/tests/*_test.mjs` — **11 файлов**. Запуск (Node ≥ 23.6 — type stripping
+Лежат в `frontend-react/tests/*_test.mjs` — **14 файлов**. Запуск (Node ≥ 23.6 — type stripping
 для .ts; в `package.json` скрипта `test` нет):
 
 ```bash
 cd frontend-react
-node --test tests/*_test.mjs     # все файлы разом; на 20.12.2026 — 11/11 зелёные
+node --test tests/*_test.mjs     # все файлы разом; на 24.12.2026 — 14/14 зелёные
 node tests/<name>.mjs            # либо по одному файлу
 ```
 
@@ -341,6 +343,9 @@ node tests/<name>.mjs            # либо по одному файлу
 | `plural_test.mjs` | русская плюрализация (`plural.ts`) |
 | `search_test.mjs` | фильтр списка людей по ФИО (`personFilter.ts`) |
 | `viewPrefs_test.mjs` | запоминание вида (`viewPrefs.ts`): round-trip, битые/неизвестные значения, падающее хранилище |
+| `token_test.mjs` | security-слой фронта (`api/token.ts` + `resolveMediaUrl`/`isInlinePdf` из `api/media.ts`): Bearer-заголовок, 401 → clearToken + событие, один ретрай при гонке ротации, `?token=` для медиа (дельта 21.12–22.12) |
+| `desktopAuth_test.mjs` | мост desktop-автологина (`desktop.ts`): fast path, null/throw, гонка `pywebviewready`, grace/hard-таймауты, пустая строка, Node без window (W10) |
+| `tokenHint_test.mjs` | сценарный хинт TokenGate (`tokenHint.ts` + i18n ru/en): приоритет network > file > env > нейтральный, честность про env (W10) |
 
 Тесты эпохи React Flow (`side_test`, `layout_test`, `adapter_test`, `degenerate_layout_test`,
 `place_test` во `frontend-react/tests/` и legacy `tests/layout_test.mjs`) удалены вместе с RF
@@ -361,6 +366,12 @@ python tests/smoke_test.py
 ```
 
 Ждёт: tree — 13 человек (фильтр сирот), health — 14 (БД), `tree_isolated_excluded`.
+
+EXE-гейт: `scripts/ci_smoke.py` (W7) — приёмка собранного `KinLedger.exe` в сервер-режиме
+(`KINLEDGER_NO_BROWSER=1`): single-instance пре-чек, изолированный DATA_DIR (прод
+`%APPDATA%\KinLedger` не затрагивается), HTTP 200 `/api/meta`, lifecycle-маркер в
+launcher.log, чистое убийство PID и освобождение порта. Запускается в CI
+(`.github/workflows/ci-smoke.yml`) и локально против `dist/KinLedger.exe`.
 
 ### 5.3. QA-гейты (нужны ЖИВЫЕ серверы + браузер)
 

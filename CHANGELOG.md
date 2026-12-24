@@ -63,6 +63,9 @@ Security audit of 23.12 (P0/P1/P2), all addressed in this release:
 - **EXE size cut from 46.2 MB to 30.5 MB** by excluding ~15 MB of global-environment
   packages that the frozen app never imports (PyInstaller excludes).
 - **README quick start restructured** (EXE → Docker → source) with a SmartScreen note.
+- **README and docs synced with the current build:** v0.2.0 release links, the
+  desktop-window EXE flow, the `/api/meta` `token_source` field and the desktop
+  auto-login bridge (API_CONTRACT, PROJECT_KNOWLEDGE, frontend README).
 - **Version bumped to 0.2.0** across the backend package, FastAPI app, frontend
   package, and the Windows EXE version resource.
 

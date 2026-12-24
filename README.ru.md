@@ -26,14 +26,15 @@ English → [README.md](README.md)
 
 ### ① Windows EXE — проще всего
 
-Скачай **KinLedger.exe** (~28 МБ) со
-[страницы релиза v0.1.0](https://github.com/Alvain1980/kin-ledger/releases/tag/v0.1.0)
-и запусти двойным кликом. Поднимется сервер, и браузер автоматически откроется
-на **http://localhost:8888**.
+Скачай **KinLedger.exe** (~30 МБ) со
+[страницы релиза v0.2.0](https://github.com/Alvain1980/kin-ledger/releases/tag/v0.2.0)
+и запусти двойным кликом. Поднимется сервер, и приложение откроется в своём
+десктопном окне на **http://localhost:8888** (если окно не запустится —
+откроется браузер).
 
 При первом запуске автоматически сеется демонстрационная семья — синтетические
 «Ивановы — Кузнецовы». Данные хранятся в `%APPDATA%\KinLedger`. Чтобы
-остановить сервер — закрой его консольное окно.
+остановить сервер — закрой окно приложения.
 
 > **Если Windows показал предупреждение.** SmartScreen — это встроенная защита
 > Windows от программ, которых система не знает. «Родовое» — небольшой
@@ -126,9 +127,15 @@ python run.py        # → http://127.0.0.1:8770
 ```
 kin-ledger/
   run.py                    # точка входа: python run.py → http://127.0.0.1:8770
+  exe_launcher.py           # входная точка EXE: десктопное окно (pywebview, :8888) + browser fallback
+  build_exe.py              # сборка EXE: frontend dist + бандл PyInstaller
+  KinLedger.spec            # spec PyInstaller (slim excludes)
+  version_info.txt          # версия EXE-ресурса
+  CHANGELOG.md              # история релизов
   familytree/               # бэкенд FastAPI
     app.py                  # сборка приложения: REST + /mcp + статика фронта
     api.py                  # REST-роуты /api/*
+    auth.py                 # ASGI-обёртка bearer-токена (wrap_auth)
     mcp_server.py           # 23 FastMCP-тула (streamable HTTP)
     db.py / models.py       # схема и миграции (SQLite, WAL)
     seed.py                 # демо-семья (авто-сид на пустой БД)
@@ -140,12 +147,16 @@ kin-ledger/
     src/
       App.tsx               # топбар, переключение «Данные ↔ Граф», тосты
       mermaidGraph.ts       # построение графа древа в mermaid
+      desktop.ts            # js_api-мост pywebview: автологин токена в desktop (W10)
+      tokenHint.ts          # сценарный хинт TokenGate (network/file/env)
       layout/               # поколенческие ряды (пара на одном уровне)
       components/           # MermaidGraph, PersonFeed, панели, диалоги
       screens/              # DataScreen + фильтр людей
       i18n/                 # ru/en локали + плюрализация (авто-обнаружение)
       styles/app.css        # темы (light/dark/print)
     tests/                  # headless-юнит-тесты + Playwright QA
+  scripts/
+    ci_smoke.py             # EXE-смоук-гейт (сервер-режим: HTTP + lifecycle)
   docs/                     # контракт API, знание проекта
 ```
 
@@ -209,8 +220,9 @@ opencode (где `<repo>` — путь к клонированному репо�
 
 ## Обновление
 
-Обновление — `git pull` + перезапуск: дальше как при первом запуске
-(`python run.py`). Данные пользователей обновлением не затрагиваются.
+Обновление — `git pull` + перезапуск (пользователям EXE — скачать новый
+релиз): дальше как при первом запуске (`python run.py`). Данные пользователей
+обновлением не затрагиваются.
 
 - **Данные сохраняются**: база (`data/familytree.db`) и медиа (`data/`) лежат
   вне git; обновление их не трогает. При кастомном `KINLEDGER_DATA_DIR` —
@@ -244,9 +256,12 @@ Env-переменные проекта — `KINLEDGER_*`; старые имен
   между перезапусками; путь печатается в консоль.
 - UI хранит токен в localStorage (`familytree:token`), все запросы уходят с
   заголовком `Authorization: Bearer`; при 401 — полноэкранный ввод ключа
-  (TokenGate), а при доступности сервера по сети — предупреждающий баннер.
-  Консоль при старте также печатает LAN-адреса, по которым сервер доступен.
-- Закрыты: `/api/*` (кроме публичного `GET /api/meta`), `/mcp`, `/media/*`
+  (TokenGate), а при доступности сервера по сети — предупреждающий баннер. В
+  десктопном EXE ключ попадает в окно автоматически через in-process мост —
+  при первом запуске ничего вводить не нужно. Консоль при старте также
+  печатает LAN-адреса, по которым сервер доступен.
+- Закрыты: `/api/*` (кроме публичного `GET /api/meta` — он также отдаёт
+  `network_mode` и `token_source` для хинтов TokenGate), `/mcp`, `/media/*`
   (для медиа токен также через `?token=`). Детали — в
   [docs/API_CONTRACT.md](docs/API_CONTRACT.md), раздел «Авторизация».
 

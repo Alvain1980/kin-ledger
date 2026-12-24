@@ -56,6 +56,8 @@ frontend-react/
     mermaidGraph.ts     # построение графа древа в mermaid (TD/LR)
     layout/generations.ts  # поколенческие ряды (родители пары на одном уровне)
     viewPrefs.ts        # персист вида/темы в localStorage (ft.view)
+    desktop.ts          # js_api-мост pywebview: автологин токена в desktop (W10)
+    tokenHint.ts        # сценарный хинт TokenGate: network/file/env (W10)
     plural.ts, bioCategories.ts, mediaNav.ts, search-хелперы
     api/                # типы DTO + клиенты (trees, people, media)
     components/         # MermaidGraph, PersonFeed, PersonDrawer, SettingsDrawer,
