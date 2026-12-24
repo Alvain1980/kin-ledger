@@ -5,7 +5,15 @@ All notable changes to **Kin Ledger** («Родовое») are documented in thi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.3.0] - 2026-12-25
+
+### Added
+
+- **App version shown in the UI**: the «О проекте» (About) section of the Settings
+  drawer now displays the current version — served by `/api/meta` from
+  `familytree.__version__` — and the EXE version resource is generated from the
+  same source at build time, so the UI and the executable can no longer drift
+  apart.
 
 ### Changed
 
