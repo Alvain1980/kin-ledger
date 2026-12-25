@@ -68,6 +68,8 @@ def mcp_env(temp_db, monkeypatch):
 
     Механика как в test_families_mcp.py: изолированная temp БД через
     KINLEDGER_DATA_DIR, MCP включается через PATCH /api/ui/settings.
+    В ids также tree1 — id дерева (директива 25.12.2026: когда тест создаёт
+    второе дерево, tree-уровневым тулам нужен явный tree_id).
     """
     db = temp_db
     db.init_db()
@@ -76,7 +78,7 @@ def mcp_env(temp_db, monkeypatch):
         a = db.create_person_row(conn, name="Анна", tree_id=tree1["id"])
         b = db.create_person_row(conn, name="Борис", tree_id=tree1["id"])
         c = db.create_person_row(conn, name="Василий", tree_id=tree1["id"])
-    ids = {"a": a["id"], "b": b["id"], "c": c["id"]}
+    ids = {"a": a["id"], "b": b["id"], "c": c["id"], "tree1": tree1["id"]}
 
     port = _free_port()
     monkeypatch.setenv("KINLEDGER_DATA_DIR", str(db.DATA_DIR))
@@ -270,9 +272,10 @@ def test_mcp_add_person_with_parent_ok(mcp_env):
 
 
 def test_mcp_add_person_cross_tree_rollback(mcp_env, temp_db):
-    """Cross-tree при создании: новый человек попадает в первое дерево, а
-    родитель — во второе → отказ валидатора; человек НЕ остаётся в БД
-    (атомарность отката, P1-5)."""
+    """Cross-tree при создании: новый человек создаётся в tree1 (tree_id
+    передаётся явно — директива 25.12.2026: при нескольких деревьях
+    tree-уровневый тул требует tree_id), а родитель — во второе → отказ
+    валидатора; человек НЕ остаётся в БД (атомарность отката, P1-5)."""
     base, ids = mcp_env
     with temp_db.get_db() as conn:
         tree2 = temp_db.create_tree(conn, "Дерево 2")
@@ -280,14 +283,73 @@ def test_mcp_add_person_cross_tree_rollback(mcp_env, temp_db):
     did = d["id"]
 
     async def run():
-        before = await _call(base, "tree_overview", {})
+        before = await _call(base, "tree_overview", {"tree_id": ids["tree1"]})
         r = await _call(base, "add_person", {
-            "name": "Клим", "parent_ids": [did]})
+            "name": "Клим", "parent_ids": [did], "tree_id": ids["tree1"]})
         assert "error" in r and "cross-tree" in r["error"], r
         # Атомарность: человек не создан, people_count не изменился.
-        after = await _call(base, "tree_overview", {})
+        after = await _call(base, "tree_overview", {"tree_id": ids["tree1"]})
         assert after["people_count"] == before["people_count"], (before, after)
         gp = await _call(base, "get_person", {"id_or_name": "Клим"})
+        assert "person" not in gp, gp
+
+    asyncio.run(run())
+
+
+def test_mcp_add_person_spouse_cross_tree_rollback(mcp_env, temp_db):
+    """P1-1 регресс: cross-tree СУПРУГ при создании — валидатор пары вызывается
+    ДО add_family (паритет с REST и с add_family/add_relationship type='spouse');
+    человек НЕ остаётся в БД (атомарность отката). На старом коде (без
+    валидации супруга) семья создавалась бы молча — тест упал бы.
+    tree_id передаётся явно (директива 25.12.2026: тест создаёт второе дерево)."""
+    base, ids = mcp_env
+    with temp_db.get_db() as conn:
+        tree2 = temp_db.create_tree(conn, "Дерево 2")
+        d = temp_db.create_person_row(conn, name="Дмитрий", tree_id=tree2["id"])
+    did = d["id"]
+
+    async def run():
+        before = await _call(base, "tree_overview", {"tree_id": ids["tree1"]})
+        r = await _call(base, "add_person", {
+            "name": "Клим", "spouse_id": did, "tree_id": ids["tree1"]})
+        assert "error" in r and "cross-tree" in r["error"], r
+        # Атомарность: человек не создан, people_count не изменился.
+        after = await _call(base, "tree_overview", {"tree_id": ids["tree1"]})
+        assert after["people_count"] == before["people_count"], (before, after)
+        gp = await _call(base, "get_person", {"id_or_name": "Клим"})
+        assert "person" not in gp, gp
+
+    asyncio.run(run())
+
+
+def test_mcp_add_person_spouse_cross_tree_after_valid_parents_rollback(mcp_env, temp_db):
+    """P1-1 регресс (кейс 2): валидный parent_ids (tree1) + cross-tree spouse_id
+    — ребро родителя добавляется, затем супруг отклоняется валидатором;
+    откат удаляет человека И ребро родителя (parent_child ON DELETE CASCADE) —
+    висячих рёбер в графе не остаётся."""
+    base, ids = mcp_env
+    import httpx
+    with temp_db.get_db() as conn:
+        tree2 = temp_db.create_tree(conn, "Дерево 2")
+        d = temp_db.create_person_row(conn, name="Дмитрий", tree_id=tree2["id"])
+    did = d["id"]
+
+    async def run():
+        before = httpx.get(f"{base}/api/tree", timeout=5).json()
+        before_edges = {(e["parent_id"], e["child_id"])
+                        for e in before.get("parent_child", [])}
+        before_count = before["stats"]["people_count"]
+        r = await _call(base, "add_person", {
+            "name": "Ольга", "parent_ids": [ids["a"]], "spouse_id": did,
+            "tree_id": ids["tree1"]})
+        assert "error" in r and "cross-tree" in r["error"], r
+        # Атомарность: человек не создан, ребро родителя не повисло.
+        after = httpx.get(f"{base}/api/tree", timeout=5).json()
+        after_edges = {(e["parent_id"], e["child_id"])
+                       for e in after.get("parent_child", [])}
+        assert after["stats"]["people_count"] == before_count, (before, after)
+        assert after_edges == before_edges, (before_edges, after_edges)
+        gp = await _call(base, "get_person", {"id_or_name": "Ольга"})
         assert "person" not in gp, gp
 
     asyncio.run(run())

@@ -241,6 +241,25 @@ class TreeCreate(BaseModel):
     name: str
 
 
+class TreeNotes(BaseModel):
+    """Заметки дерева (GET /api/trees/{id}/notes) — фича «Заметки», 25.12.2026.
+
+    Per-tree текст живёт в колонке trees.notes (миграция _migrate_tree_notes):
+    у каждого дерева свои заметки.
+    """
+
+    notes: str = ""
+
+
+class TreeNotesUpdate(BaseModel):
+    """Body PUT /api/trees/{id}/notes — полная замена текста заметок.
+
+    notes обязателен (str; '' — легальное состояние «заметок нет»).
+    """
+
+    notes: str
+
+
 class TreePatch(BaseModel):
     """Body PATCH /api/trees/{id} — переименование дерева."""
 

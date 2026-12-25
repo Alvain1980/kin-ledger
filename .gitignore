@@ -26,3 +26,11 @@ Thumbs.db
 
 # кадры QA-прогонов (ft_ui_frames и аналоги) — артефакты верификации, не эталоны
 ft_ui_frames/
+
+# Временные планы и результаты кодревью (рабочие артефакты) — не для GitHub
+plans/
+
+# Правила разработки KinLedger — перенесены в навык
+# D:\AI_PetProjects\.opencode\skills\kin-ledger.md (вне репозитория);
+# этот файл не для GitHub.
+AGENTS.md

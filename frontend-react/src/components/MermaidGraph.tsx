@@ -349,8 +349,11 @@ export default function MermaidGraph({ tree, currentId, onOpenPerson, theme = 'd
 
   // Тема + flowchart-spacing — до рендера: эффект объявлен ПЕРЕД рендер-
   // эффектом, поэтому при смене темы mermaid.initialize выполняется первым;
-  // securityLevel 'loose' разрешает mermaid вызывать глобальные функции из
-  // click-директив.
+  // securityLevel 'loose' ОБЯЗАТЕЛЕН: mermaid 12 вешает click-директивы
+  // (setClickFun) только при 'loose' — ужесточение сломает клик по персона
+  // (открытие карточки). XSS из пользовательских имён закрыт на источнике:
+  // escapeLabel (mermaidGraph.ts) экранирует & < > " и управляющие символы —
+  // HTML из имени в граф не проходит (P1-3, ревью 25.12.2026).
   useEffect(() => {
     mermaid.initialize(
       withLayoutOverrides({

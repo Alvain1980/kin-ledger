@@ -224,8 +224,13 @@ mcp = FastMCP(
         "list_people, get_person, get_tree_structure, add_person, "
         "update_person, delete_person, add_family, update_family, "
         "remove_family, add_relationship, remove_relationship, "
-        "attach_media, list_media, delete_media, update_media, set_avatar, set_family_name) проксируются "
+        "attach_media, list_media, delete_media, update_media, set_avatar, set_family_name, "
+        "get_tree_notes, set_tree_notes) проксируются "
         "в бэкенд; при остановленном бэкенде вернут подсказку запустить его. "
+        "Tree-уровневые тулы (tree_overview, list_people, get_tree_structure, "
+        "add_person, get_tree_notes, set_tree_notes) принимают необязательный "
+        "tree_id: пусто — первое дерево; если в БД несколько деревьев, tree_id "
+        "обязателен (иначе ошибка со списком деревьев — id + имя). "
         "ID людей — UUID или точное имя."
     ),
 )
@@ -339,17 +344,27 @@ def backend_status() -> str:
 
 
 @mcp.tool()
-async def tree_overview() -> str:
-    """Статистика по дереву: имя семьи, число людей, поколения, состав по поколениям. [proxy]"""
-    return await _proxy("tree_overview", {})
+async def tree_overview(tree_id: str = "") -> str:
+    """Статистика по дереву: имя семьи, число людей, поколения, состав по поколениям.
+    tree_id — UUID дерева; пусто — первое дерево (если в БД несколько деревьев,
+    tree_id обязателен — иначе ошибка со списком деревьев). [proxy]"""
+    args: dict[str, Any] = {}
+    if tree_id:
+        args["tree_id"] = tree_id
+    return await _proxy("tree_overview", args)
 
 
 @mcp.tool()
-async def list_people(query: str | None = None) -> str:
-    """Список людей. query — поиск по подстроке в name/role/years/bio (регистронезависимо). [proxy]"""
+async def list_people(query: str | None = None, tree_id: str = "") -> str:
+    """Список людей дерева. query — поиск по подстроке в name/role/years/bio
+    (регистронезависимо); поиск скоупится по дереву. tree_id — UUID дерева;
+    пусто — первое дерево (если в БД несколько деревьев, tree_id обязателен —
+    иначе ошибка со списком деревьев). [proxy]"""
     args: dict[str, Any] = {}
     if query is not None:
         args["query"] = query
+    if tree_id:
+        args["tree_id"] = tree_id
     return await _proxy("list_people", args)
 
 
@@ -360,9 +375,15 @@ async def get_person(id_or_name: str) -> str:
 
 
 @mcp.tool()
-async def get_tree_structure() -> str:
-    """Вся структура дерева компактно: все люди + связи + семьи + поколения. [proxy]"""
-    return await _proxy("get_tree_structure", {})
+async def get_tree_structure(tree_id: str = "") -> str:
+    """Вся структура дерева компактно: все люди + связи + семьи + поколения
+    (скоупинг по одному дереву). tree_id — UUID дерева; пусто — первое
+    дерево (если в БД несколько деревьев, tree_id обязателен — иначе ошибка
+    со списком деревьев). [proxy]"""
+    args: dict[str, Any] = {}
+    if tree_id:
+        args["tree_id"] = tree_id
+    return await _proxy("get_tree_structure", args)
 
 
 @mcp.tool()
@@ -378,13 +399,17 @@ async def add_person(
     first_name: str | None = None,
     middle_name: str | None = None,
     name_note: str | None = None,
+    tree_id: str = "",
 ) -> str:
     """Создать человека. ФИО (дельта 20.12.2026): нужно хотя бы одно из
     name/last_name/first_name; name вместе с любым ФИО-полем — ошибка
     (взаимоисключающие); при передаче last/first/middle name пересобирается
     на бэкенде, legacy-name заполняет поля парсером. parent_ids — id его
     родителей, spouse_id — id супруга (создаётся семья без дат; даты — через
-    add_family). Возвращает созданного человека (с id) и созданные связи. [proxy]"""
+    add_family). tree_id — UUID дерева, в которое создаётся человек; пусто —
+    первое дерево (если в БД несколько деревьев, tree_id обязателен — иначе
+    ошибка со списком деревьев). Возвращает созданного человека (с id) и
+    созданные связи. [proxy]"""
     args: dict[str, Any] = {}
     if name is not None:
         args["name"] = name
@@ -408,6 +433,8 @@ async def add_person(
         args["parent_ids"] = parent_ids
     if spouse_id:
         args["spouse_id"] = spouse_id
+    if tree_id:
+        args["tree_id"] = tree_id
     return await _proxy("add_person", args)
 
 
@@ -444,7 +471,8 @@ async def update_person(
 
 @mcp.tool()
 async def delete_person(id: str) -> str:
-    """Удалить человека (связи и медиа-строки — каскадом; файлы на диске остаются). [proxy]"""
+    """Удалить человека (связи и медиа-строки — каскадом; медиа-файлы удаляются
+    с диска после коммита — P2-10). [proxy]"""
     return await _proxy("delete_person", {"id": id})
 
 
@@ -609,6 +637,23 @@ async def set_avatar(person_id: str, source: str) -> str:
 async def set_family_name(name: str) -> str:
     """Установить имя семьи (meta.family_name). [proxy]"""
     return await _proxy("set_family_name", {"name": name})
+
+
+@mcp.tool()
+async def get_tree_notes(tree_id: str = "") -> str:
+    """Заметки дерева (текст). tree_id — UUID дерева; пусто — первое
+    дерево (если в БД несколько деревьев, tree_id обязателен — иначе
+    ошибка со списком деревьев). [proxy]"""
+    return await _proxy("get_tree_notes", {"tree_id": tree_id})
+
+
+@mcp.tool()
+async def set_tree_notes(notes: str, tree_id: str = "") -> str:
+    """Полная замена текста заметок дерева. notes — новый текст (пустая
+    строка очищает). tree_id — UUID дерева; пусто — первое дерево (если
+    в БД несколько деревьев, tree_id обязателен — иначе ошибка со списком
+    деревьев). [proxy]"""
+    return await _proxy("set_tree_notes", {"notes": notes, "tree_id": tree_id})
 
 
 @mcp.tool()

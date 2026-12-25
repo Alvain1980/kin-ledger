@@ -865,6 +865,71 @@ def test_zip_slip_empty_entry_name_rejected(temp_db, tmp_path):
     assert _ids(db, "people") == {"p1"}
 
 
+# ---------- zip-бомба: лимиты распаковки (ревью 25.12 #6) ----------
+
+
+def test_zip_bomb_too_many_entries_rejected(temp_db, tmp_path, monkeypatch):
+    """Число записей > _MAX_EXTRACT_FILES — reject до распаковки
+    (BackupError -> 400), импорт не состоялся."""
+    db = temp_db
+    db.init_db()
+    monkeypatch.setattr(backup, "_MAX_EXTRACT_FILES", 5)
+    archive = tmp_path / "many.kinbackup"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr(
+            "manifest.json",
+            json.dumps({"app_version": familytree.__version__, "counts": {}}),
+        )
+        zf.writestr("kinledger.db", b"fake")
+        for i in range(5):
+            zf.writestr(f"media/p1/f{i}.jpg", b"x")
+    # 7 записей > лимита 5
+    with pytest.raises(backup.BackupError, match="too many entries"):
+        backup.import_from_archive(archive)
+    assert _ids(db, "people") == set()
+
+
+def test_zip_bomb_total_size_rejected(temp_db, tmp_path, monkeypatch):
+    """Суммарный распакованный размер > _MAX_EXTRACT_TOTAL_BYTES — reject до
+    распаковки (BackupError -> 400), импорт не состоялся."""
+    db = temp_db
+    db.init_db()
+    monkeypatch.setattr(backup, "_MAX_EXTRACT_TOTAL_BYTES", 100)
+    archive = tmp_path / "big.kinbackup"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr(
+            "manifest.json",
+            json.dumps({"app_version": familytree.__version__, "counts": {}}),
+        )
+        zf.writestr("kinledger.db", b"fake")
+        zf.writestr("media/p1/huge.jpg", b"x" * 200)
+    with pytest.raises(backup.BackupError, match="expands to"):
+        backup.import_from_archive(archive)
+    assert _ids(db, "people") == set()
+
+
+def test_zip_bomb_high_ratio_rejected(temp_db, tmp_path):
+    """Классическая zip-бомба: 80 МиБ нулей, сжатие ~1000:1 — архив укладывается
+    в байтовый лимит (2 ГиБ), но отклоняется ratio-проверкой; распаковка НЕ
+    производится (BackupError -> 400)."""
+    db = temp_db
+    db.init_db()
+    archive = tmp_path / "bomb.kinbackup"
+    chunk = b"\x00" * (1024 * 1024)  # 1 МиБ нулей
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(
+            "manifest.json",
+            json.dumps({"app_version": familytree.__version__, "counts": {}}),
+        )
+        zf.writestr("kinledger.db", b"fake")
+        with zf.open("media/p1/zero.bin", "w") as fh:
+            for _ in range(80):  # 80 МиБ распакованных > ratio-floor 64 МиБ
+                fh.write(chunk)
+    with pytest.raises(backup.BackupError, match="compression ratio"):
+        backup.import_from_archive(archive)
+    assert _ids(db, "people") == set()
+
+
 # ===========================================================================
 # ADDITIVE-импорт (feat/import-as-new-tree): добавление новых деревьев,
 # remap ID при коллизиях, медиа под новыми именами, read-only источник.

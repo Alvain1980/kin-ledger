@@ -21,7 +21,8 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS trees(
     id TEXT PRIMARY KEY,
     name TEXT DEFAULT '',
-    created_at TEXT
+    created_at TEXT,
+    notes TEXT DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS people(
@@ -217,6 +218,7 @@ def init_db() -> None:
     with get_db() as conn:
         conn.executescript(SCHEMA)
         _migrate_trees(conn)
+        _migrate_tree_notes(conn)
         _migrate_bio_blocks(conn)
         _migrate_families(conn)
         _migrate_media_rotation(conn)
@@ -341,6 +343,17 @@ def _ensure_family_note(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE families ADD COLUMN note TEXT DEFAULT ''")
 
 
+def _migrate_tree_notes(conn: sqlite3.Connection) -> None:
+    """Колонка notes для БД, созданных до фичи «Заметки» (ALTER, идемпотентно).
+
+    Образец _ensure_family_note: существующие деревья получают '' из DEFAULT
+    (отдельный backfill-UPDATE не нужен). Per-tree заметки, 25.12.2026.
+    """
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(trees)")}
+    if "notes" not in cols:
+        conn.execute("ALTER TABLE trees ADD COLUMN notes TEXT DEFAULT ''")
+
+
 def _migrate_media_rotation(conn: sqlite3.Connection) -> None:
     """Колонка rotation для таблицы media (ручной поворот фото, дельта 20.12.2026).
 
@@ -451,6 +464,28 @@ def delete_tree(conn: sqlite3.Connection, tree_id: str) -> bool:
     return True
 
 
+def get_tree_notes(conn: sqlite3.Connection, tree_id: str) -> Optional[str]:
+    """Текст заметок дерева; None — дерево не найдено.
+
+    NULL в колонке (гипотетический legacy) нормализуем в '' — ответный
+    контракт TreeNotes.notes — str.
+    """
+    row = conn.execute(
+        "SELECT notes FROM trees WHERE id = ?", (tree_id,)
+    ).fetchone()
+    if row is None:
+        return None
+    return row["notes"] if row["notes"] is not None else ""
+
+
+def set_tree_notes(conn: sqlite3.Connection, tree_id: str, notes: str) -> bool:
+    """Полная замена текста заметок дерева; False — дерево не найдено."""
+    cur = conn.execute(
+        "UPDATE trees SET notes = ? WHERE id = ?", (notes, tree_id)
+    )
+    return cur.rowcount > 0
+
+
 # ---------------------------------------------------------------- people
 
 def list_people_in_tree(conn: sqlite3.Connection, tree_id: str) -> list[dict[str, Any]]:
@@ -515,7 +550,9 @@ def list_people_rows(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     return [dict(r) for r in rows]
 
 
-def search_people_rows(conn: sqlite3.Connection, query: str) -> list[dict[str, Any]]:
+def search_people_rows(
+    conn: sqlite3.Connection, query: str, tree_id: Optional[str] = None
+) -> list[dict[str, Any]]:
     """Поиск по подстроке в name/role/years/bio и ФИО-полях, регистронезависимо.
 
     Matching на Python'е: SQLite lower()/LIKE складывают регистр только
@@ -524,10 +561,19 @@ def search_people_rows(conn: sqlite3.Connection, query: str) -> list[dict[str, A
     С дельты 20.12.2026 ищется и в ФИО-полях (last_name/first_name/middle_name/
     name_note): поля обычно подстроки name, но проверяются независимо — колонки
     источник истины (name_note — паритет с фронтовым personFilter, матчит и по нему).
+    tree_id (опционально, директива 25.12.2026): ограничить выборку людьми
+    одного дерева (SQL WHERE tree_id = ? — матчинг запроса уже только по ним);
+    None — поиск по всем деревьям (как раньше, backward-compat).
     """
     q = query.strip().lower()
-    if not q:
-        return list_people_rows(conn)
+    if tree_id is not None:
+        if not q:
+            return list_people_in_tree(conn, tree_id)
+        sql, params = "SELECT * FROM people WHERE tree_id = ?", (tree_id,)
+    else:
+        if not q:
+            return list_people_rows(conn)
+        sql, params = "SELECT * FROM people", ()
     # bio переехал в блоки — поиск заглядывает и в текст блоков
     blocks_text: dict[str, str] = {}
     for b in conn.execute("SELECT person_id, text FROM bio_blocks"):
@@ -535,7 +581,7 @@ def search_people_rows(conn: sqlite3.Connection, query: str) -> list[dict[str, A
             blocks_text.get(b["person_id"], "") + "\n" + (b["text"] or "")
         )
     out = []
-    for row in conn.execute("SELECT * FROM people"):
+    for row in conn.execute(sql, params):
         cols = row.keys()
         name_parts = " ".join(
             (row[k] or "") for k in ("last_name", "first_name", "middle_name",
@@ -809,8 +855,17 @@ def list_families(
 def compute_generations(conn: sqlite3.Connection) -> dict[str, int]:
     """gen(p) = 0, если родителей нет; иначе 1 + max(gen(родителей)).
 
-    Мемоизация + guard-множество на текущем пути: при цикле рекурсия
-    гарантированно останавливается (ветка считается 0).
+    Итеративный обход (явный стек + мемоизация) — ревью 25.12 (#7):
+    рекурсивная gen() падала RecursionError на цепочках из >1000
+    поколений (глубина рекурсии ~число поколений) — 500 на GET /api/tree.
+    Семантика прежняя: guard-множество на текущем пути — при цикле ветка
+    обрывается (вклад 0), результат мемоизируется.
+
+    Фрейм стека: [pid, индекс следующего родителя, max gen(родителей) до
+    текущего]. Родитель в мемо → его gen идёт в best; родитель в процессе
+    (цикл) → вклад 0; иначе — спуск в его фрейм. При финализации фрейма
+    его значение вносится в best фрейма-родителя: стек — это путь DFS,
+    после pop вершина всегда фрейм того, кто его поставил.
     """
     parents: dict[str, list[str]] = {}
     for r in conn.execute("SELECT parent_id, child_id FROM parent_child"):
@@ -819,21 +874,32 @@ def compute_generations(conn: sqlite3.Connection) -> dict[str, int]:
 
     memo: dict[str, int] = {}
     in_progress: set[str] = set()
-
-    def gen(pid: str) -> int:
-        if pid in memo:
-            return memo[pid]
-        if pid in in_progress:  # цикл — обрываем ветку
-            return 0
-        in_progress.add(pid)
-        ps = parents.get(pid, [])
-        g = 0 if not ps else 1 + max(gen(p) for p in ps)
-        in_progress.discard(pid)
-        memo[pid] = g
-        return g
-
+    stack: list[list[Any]] = []
     for pid in ids:
-        gen(pid)
+        if pid in memo:
+            continue
+        stack.append([pid, 0, 0])
+        in_progress.add(pid)
+        while stack:
+            frame = stack[-1]
+            node, i, best = frame
+            ps = parents.get(node, [])
+            if i < len(ps):
+                parent = ps[i]
+                frame[1] = i + 1
+                if parent in memo:
+                    frame[2] = max(frame[2], memo[parent])
+                elif parent not in in_progress:
+                    stack.append([parent, 0, 0])
+                    in_progress.add(parent)
+                # parent в in_progress — цикл: ветка обрывается (вклад 0)
+                continue
+            in_progress.discard(node)
+            memo[node] = 0 if not ps else 1 + best
+            stack.pop()
+            if stack:  # gen ребёнка — в best фрейма-родителя
+                parent_frame = stack[-1]
+                parent_frame[2] = max(parent_frame[2], memo[node])
     return memo
 
 
@@ -947,24 +1013,52 @@ def list_media_for_person(conn: sqlite3.Connection, person_id: str) -> list[dict
     return [dict(r) for r in rows]
 
 
+def _is_external_url(value: str) -> bool:
+    """Внешняя ссылка http(s) — не локальный файл под data/ (паритет с
+    backup._is_external; нужна для photo/photo_alt — ревью 25.12 #2)."""
+    return value.lower().startswith(("http://", "https://"))
+
+
 def collect_media_source_paths(conn: sqlite3.Connection, person_ids: list[str]) -> list[str]:
-    """source_path'и медиа-строк заданных людей (локальные файлы — под MEDIA_DIR).
+    """Локальные файлы заданных людей: media.source_path + photo/photo_alt.
 
     P2-10: вызывается ДО удаления записей (после удаления человек не
     находится); удаление файлов с диска — после коммита транзакции, см.
-    delete_media_files. Пустой source_path (внешние URL из add_media_link)
-    отбрасывается. Дедуплицируется: если файл ссылаются несколько записей,
-    он попадёт в список один раз.
+    delete_media_files. Пустой source_path (внешние URL из add_media_link
+    живут в колонке url) отбрасывается.
+
+    Ревью 25.12 (#2): в сбор добавлены ЛОКАЛЬНЫЕ аватары — people.photo/
+    photo_alt (файлы под data/media/<pid>/ от set_avatar/store_upload);
+    пустые значения и внешние http(s)-URL фото отбрасываются. Иначе при
+    delete_person/delete_tree файлы-аватары оставались бы сиротами на диске.
+    Дедуплицируется: файл мог ссылаться и media.source_path, и people.photo
+    — в список он попадёт один раз.
     """
     if not person_ids:
         return []
     qmarks = ",".join("?" * len(person_ids))
+    rels: list[str] = []
+    seen: set[str] = set()
     rows = conn.execute(
         f"SELECT DISTINCT source_path FROM media "
         f"WHERE person_id IN ({qmarks}) AND source_path != ''",
         tuple(person_ids),
     ).fetchall()
-    return [r["source_path"] for r in rows]
+    for row in rows:
+        rel = row["source_path"]
+        if rel not in seen:
+            seen.add(rel)
+            rels.append(rel)
+    rows = conn.execute(
+        f"SELECT photo, photo_alt FROM people WHERE id IN ({qmarks})",
+        tuple(person_ids),
+    ).fetchall()
+    for row in rows:
+        for value in (row["photo"], row["photo_alt"]):
+            if value and not _is_external_url(value) and value not in seen:
+                seen.add(value)
+                rels.append(value)
+    return rels
 
 
 def media_file_for_source_path(rel_path: str) -> Optional[Path]:

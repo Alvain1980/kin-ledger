@@ -2,7 +2,7 @@ name: CI Smoke
 
 # Постоянная верификация, что сборка даёт РАБОЧИЙ exe (W7, план #1953).
 # В отличие от release.yml (тег 'v*' → GitHub Release + asset KinLedger.exe),
-# этот workflow НИЧЕГО не публикует: только сборка + smoke-тест dist/KinLedger.exe
+# этот workflow НИЧЕГО не публикует: только тесты, сборка + smoke-тест dist/KinLedger.exe
 # (запуск с KINLEDGER_NO_BROWSER=1 в изолированном DATA_DIR, поллинг /api/meta
 # до HTTP 200, валидация JSON, убийство всех процессов).
 # Триггеры: push в main (проверка мержей) и ручной запуск (workflow_dispatch).
@@ -55,3 +55,47 @@ jobs:
       # При провале — launcher.log в лог джобы и non-zero exit (красная сборка).
       - name: Smoke test exe
         run: python scripts/ci_smoke.py
+
+  # Джоба тестов (P2-5, ревью 25.12.2026): CI гонял только сборку EXE + smoke —
+  # юнит-тесты бэкенда и фронта в CI не выполнялись. Здесь полный локальный
+  # гейт: pytest (бэкенд) + node --test (фронт) + tsc --noEmit.
+  tests:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+
+      # pytest отсутствует в requirements.txt (runtime-пин) — ставим явно;
+      # версия запинена под проверенное локальное окружение (гейт ревью).
+      - name: Install backend dependencies
+        run: pip install -r requirements.txt pytest==9.2.0
+
+      - name: pytest
+        run: python -m pytest tests/ -q
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          # Node ≥24: node --test гоняет .mjs-тесты с type stripping
+          # (.ts-импорты в тестах фронтенда).
+          node-version: '24'
+
+      - name: Install frontend dependencies
+        working-directory: frontend-react
+        run: npm ci
+
+      # shell: bash — Git Bash раскрывает glob tests/*.mjs (pwsh не раскрывает).
+      - name: Frontend tests
+        working-directory: frontend-react
+        shell: bash
+        run: node --test tests/*.mjs
+
+      - name: TypeScript check
+        working-directory: frontend-react
+        run: npx tsc --noEmit

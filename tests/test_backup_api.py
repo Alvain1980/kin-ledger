@@ -428,6 +428,29 @@ def test_import_endpoint_not_zip_400(seeded, tmp_path):
     assert r.status_code == 400, r.text
 
 
+def test_import_endpoint_zip_bomb_400(seeded, tmp_path):
+    """Zip-бомба (очень сжатый архив) -> 400 (лимиты распаковки _safe_extract,
+    ревью 25.12 #6), не 500 и не исчерпание диска; цель не тронута."""
+    bomb = tmp_path / "bomb.kinbackup"
+    chunk = b"\x00" * (1024 * 1024)
+    with zipfile.ZipFile(bomb, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(
+            "manifest.json",
+            json.dumps({"app_version": familytree.__version__, "counts": {}}),
+        )
+        zf.writestr("kinledger.db", b"fake")
+        with zf.open("media/p1/zero.bin", "w") as fh:
+            for _ in range(80):  # 80 МиБ распакованных — ratio-бомба
+                fh.write(chunk)
+    with _client(seeded) as client:
+        r = client.post(
+            "/api/backup/import", json={"mode": "archive", "path": str(bomb)}
+        )
+    assert r.status_code == 400, r.text
+    assert "ratio" in r.json()["error"]
+    assert _people_ids(seeded) == {"p1"}  # цель не тронута
+
+
 def test_import_endpoint_directory_as_archive_400(seeded, tmp_path):
     """Каталог вместо архива (mode=archive) -> 400 (is_file() False ->
     archive not found), не 500."""

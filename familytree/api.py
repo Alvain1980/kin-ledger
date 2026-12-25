@@ -43,6 +43,8 @@ from .models import (
     PersonWithMedia,
     Tree,
     TreeCreate,
+    TreeNotes,
+    TreeNotesUpdate,
     TreePatch,
     TreeResponse,
     UiSettings,
@@ -905,6 +907,33 @@ def delete_tree(tree_id: str) -> dict[str, Any]:
         raise ApiError(404, f"tree not found: {tree_id}")
     db.delete_media_files(media_paths)
     return {"ok": True}
+
+
+@router.get("/api/trees/{tree_id}/notes", response_model=TreeNotes)
+def get_tree_notes(tree_id: str) -> dict[str, Any]:
+    """Заметки дерева (фича «Заметки», 25.12.2026): текст per-tree.
+
+    Хранится в колонке trees.notes (идемпотентная миграция _migrate_tree_notes):
+    у каждого дерева свои заметки. 404, если дерево не найдено.
+    """
+    with db.get_db() as conn:
+        notes = db.get_tree_notes(conn, tree_id)
+    if notes is None:
+        raise ApiError(404, f"tree not found: {tree_id}")
+    return {"notes": notes}
+
+
+@router.put("/api/trees/{tree_id}/notes", response_model=TreeNotes)
+def update_tree_notes(tree_id: str, body: TreeNotesUpdate) -> dict[str, Any]:
+    """Полная замена текста заметок дерева. Тело: {"notes": "str"}.
+
+    Пустая строка — легальное состояние («заметок нет»). 404 — дерева нет;
+    422 — notes отсутствует или не строка (валидация TreeNotesUpdate).
+    """
+    with db.get_db() as conn:
+        if not db.set_tree_notes(conn, tree_id, body.notes):
+            raise ApiError(404, f"tree not found: {tree_id}")
+    return {"notes": body.notes}
 
 
 # ------------------------------------------------- UI-настройки интерфейса

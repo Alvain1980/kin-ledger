@@ -3,9 +3,10 @@
 //
 // Пайплайн: GET /api/ui/settings + GET /api/tree (vite-прокси на :8770,
 // только GET) → применение настроек (data-theme + CSS-переменные) →
-// переключатель вида 'graph' | 'data': <MermaidGraph> (mermaid-рендер;
-// клик по узлу человека → window.__ftPerson → setSelectedId — ТОТ ЖЕ путь
-// открытия карточки, что и раньше по клику person-узла) или <DataScreen>.
+// переключатель вида 'graph' | 'data' | 'notes' (Заметки, 25.12.2026): <MermaidGraph>
+// (mermaid-рендер; клик по узлу человека → window.__ftPerson → setSelectedId —
+// ТОТ ЖЕ путь открытия карточки, что и раньше по клику person-узла),
+// <DataScreen> или <NotesScreen> (заметки дерева, 25.12.2026).
 //
 // Устарело вместе с RF и удалено: слой ручных позиций/drag (UI_DESIGN_
 // DECISIONS §4), FitOnLoad, controlled nodes-мердж, фоновые оси супружеских
@@ -30,6 +31,7 @@ import TreeSwitcher from './components/TreeSwitcher'
 import SettingsDrawer, { FONT_STACKS } from './components/SettingsDrawer'
 import LangPopover from './components/LangPopover'
 import DataScreen from './screens/DataScreen'
+import NotesScreen from './screens/NotesScreen'
 import { useLang } from './i18n'
 import { defaultStorage, loadView, saveView, type ViewMode } from './viewPrefs'
 import { authFetch, getToken, onUnauthorized, setToken } from './api/token'
@@ -191,7 +193,7 @@ export default function App() {
     }
   }, [state])
 
-  // ---------- Вид (граф ↔ данные) ----------
+  // ---------- Вид (граф ↔ данные ↔ заметки) ----------
   // Дефолт — экран «Данные»; граф доступен по
   // переключателю в топбаре.
   // Продуктовое решение: помнить режим между F5 — viewPrefs.ts (localStorage,
@@ -421,6 +423,15 @@ export default function App() {
             >
               {t('app.viewGraph')}
             </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={view === 'notes'}
+              className={`view-toggle-btn${view === 'notes' ? ' is-active' : ''}`}
+              onClick={() => setView('notes')}
+            >
+              {t('app.viewNotes')}
+            </button>
           </div>
         </div>
       </header>
@@ -450,6 +461,8 @@ export default function App() {
             personGone={selectedId !== null && selectedPerson === null}
           />
         </div>
+      ) : view === 'notes' ? (
+        <NotesScreen treeId={tree.tree_id ?? ''} />
       ) : (
         <DataScreen tree={tree} onMutated={reloadTree} />
       )}

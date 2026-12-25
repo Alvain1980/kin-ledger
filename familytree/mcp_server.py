@@ -37,6 +37,17 @@ add_person/update_person — DEPRECATED-шорткат (один legacy-блок
 
 Настройки интерфейса: get_ui_settings / update_ui_settings (тема,
 размер кружков, шрифт, текстура фона).
+
+Заметки дерева: get_tree_notes / set_tree_notes — текст заметок дерева
+(per-tree).
+
+tree_id (директива владельца 25.12.2026): tree-уровневые тулы
+(tree_overview, list_people, get_tree_structure, add_person,
+get_tree_notes, set_tree_notes) принимают необязательный tree_id.
+Пусто — берётся первое дерево; если в БД НЕСКОЛЬКО деревьев, tree_id
+обязателен — при пропуске тул вернёт ошибку со списком деревьев
+(id + имя), выберите из него. Данные (люди, поколения, семьи, заметки)
+скоупятся по одному дереву; family_name (meta) — глобальное.
 """.strip()
 
 
@@ -93,6 +104,30 @@ def _is_url(src: str) -> bool:
     return src.startswith("http://") or src.startswith("https://")
 
 
+def _resolve_tree_id(
+    conn, tree_id: str
+) -> tuple[Optional[str], Optional[str]]:
+    """Резолв дерева для tree-уровневых тулов → (tree_id, error).
+
+    Директива владельца 25.12.2026: tree_id необязателен. Непустой —
+    дерево обязано существовать (иначе error 'tree not found: ...').
+    Пустой — в БД ровно одно дерево, оно и берётся; НЕСКОЛЬКО деревьев →
+    error со списком деревьев (id + имя), чтобы агент выбрал сам; нет
+    деревьев → error. В сигнатуре MCP параметр динамически «обязательным»
+    не сделать — проверка в рантайме."""
+    if tree_id:
+        if db.get_tree_row(conn, tree_id) is None:
+            return None, f"tree not found: {tree_id}"
+        return tree_id, None
+    trees = db.list_trees(conn)
+    if not trees:
+        return None, "no trees in database"
+    if len(trees) == 1:
+        return trees[0]["id"], None
+    listing = ", ".join(f"{t['id']} ({t['name']})" for t in trees)
+    return None, f"tree_id is required; {len(trees)} trees exist: [{listing}]"
+
+
 def build_mcp() -> FastMCP:
     # Сервер слушает только 127.0.0.1 — DNS-rebinding-защита (валидация
     # Host/Origin) здесь избыточна и ломает локальные тесты (TestClient).
@@ -104,12 +139,20 @@ def build_mcp() -> FastMCP:
     )
 
     @mcp.tool()
-    def tree_overview() -> str:
-        """Статистика по дереву: имя семьи, число людей, поколения, состав по поколениям."""
+    def tree_overview(tree_id: str = "") -> str:
+        """Статистика по дереву: имя семьи, число людей, поколения, состав по поколениям.
+
+        tree_id — UUID дерева; пусто — первое дерево (если в БД несколько
+        деревьев, tree_id обязателен — иначе ошибка со списком деревьев).
+        Статистика скоупится по одному дереву; family_name (meta) — глобальное.
+        """
         with db.get_db() as conn:
+            tid, err = _resolve_tree_id(conn, tree_id)
+            if err:
+                return _json({"error": err})
             family_name = db.get_meta(conn, "family_name", "") or ""
             gens = db.compute_generations(conn)
-            people = db.list_people_rows(conn)
+            people = db.list_people_in_tree(conn, tid)
             by_gen_names: dict[int, list[str]] = {}
             by_gen_people: dict[int, list[dict[str, Any]]] = {}
             for p in people:
@@ -127,7 +170,11 @@ def build_mcp() -> FastMCP:
         return _json({
             "family_name": family_name,
             "people_count": len(people),
-            "generations": (max(gens.values()) + 1) if gens else 0,
+            # Поколения — в рамках resolved-дерева: gens считается по всем
+            # людям БД, но берём только людей этого дерева.
+            "generations": (
+                (max(gens.get(p["id"], 0) for p in people) + 1) if people else 0
+            ),
             # by_generation — СТАРАЯ форма (поколение → list[str] имён):
             # ломающее изменение для существующих MCP-клиентов недопустимо
             # (решение ревью 20.12.2026).
@@ -143,10 +190,19 @@ def build_mcp() -> FastMCP:
         })
 
     @mcp.tool()
-    def list_people(query: Optional[str] = None) -> str:
-        """Список людей. query — поиск по подстроке в name/ФИО-полях/role/years/bio (регистронезависимо)."""
+    def list_people(query: Optional[str] = None, tree_id: str = "") -> str:
+        """Список людей дерева. query — поиск по подстроке в name/ФИО-полях/role/years/bio
+        (регистронезависимо); поиск скоупится по дереву. tree_id — UUID дерева;
+        пусто — первое дерево (если в БД несколько деревьев, tree_id обязателен —
+        иначе ошибка со списком деревьев)."""
         with db.get_db() as conn:
-            rows = db.search_people_rows(conn, query) if query else db.list_people_rows(conn)
+            tid, err = _resolve_tree_id(conn, tree_id)
+            if err:
+                return _json({"error": err})
+            if query:
+                rows = db.search_people_rows(conn, query, tree_id=tid)
+            else:
+                rows = db.list_people_in_tree(conn, tid)
         return _json({"count": len(rows), "people": [_compact(r) for r in rows]})
 
     @mcp.tool()
@@ -170,15 +226,22 @@ def build_mcp() -> FastMCP:
         return _json(card)
 
     @mcp.tool()
-    def get_tree_structure() -> str:
+    def get_tree_structure(tree_id: str = "") -> str:
         """Вся структура дерева компактно: все люди + связи + семьи + поколения.
+
+        Структура скоупится по одному дереву: tree_id — UUID дерева; пусто —
+        первое дерево (если в БД несколько деревьев, tree_id обязателен — иначе
+        ошибка со списком деревьев).
 
         У человека поле families — id его семей (см. ключ families на верхнем
         уровне ответа: полные данные — даты брака, причина окончания, note).
         """
         with db.get_db() as conn:
+            tid, err = _resolve_tree_id(conn, tree_id)
+            if err:
+                return _json({"error": err})
             gens = db.compute_generations(conn)
-            people = db.list_people_rows(conn)
+            people = db.list_people_in_tree(conn, tid)
             family_name = db.get_meta(conn, "family_name", "") or ""
             structure = []
             for p in people:
@@ -189,7 +252,7 @@ def build_mcp() -> FastMCP:
                     "children": [r["id"] for r in db.children_of(conn, p["id"])],
                     "families": [f["id"] for f in db.families_of(conn, p["id"])],
                 })
-            families = [_family_dto(f) for f in db.list_families(conn)]
+            families = [_family_dto(f) for f in db.list_families(conn, tid)]
         return _json({
             "family_name": family_name,
             "people": structure,
@@ -209,6 +272,7 @@ def build_mcp() -> FastMCP:
         first_name: Optional[str] = None,
         middle_name: Optional[str] = None,
         name_note: Optional[str] = None,
+        tree_id: str = "",
     ) -> str:
         """Создать человека. ФИО (дельта 20.12.2026): нужно хотя бы одно из
         name/last_name/first_name (иначе ошибка в ответе); name вместе с любым
@@ -217,6 +281,9 @@ def build_mcp() -> FastMCP:
         «Фамилия Имя Отчество (note)»; legacy-name заполняет поля парсером,
         name сохраняется как есть. parent_ids — id его родителей, spouse_id — id
         супруга (создаётся семья без дат; даты — через add_family).
+        tree_id — UUID дерева, в которое создаётся человек; пусто — первое
+        дерево (если в БД несколько деревьев, tree_id обязателен — иначе
+        ошибка со списком деревьев).
 
         Возвращает созданного человека (с id) и созданные связи.
         """
@@ -231,6 +298,9 @@ def build_mcp() -> FastMCP:
                                    "pass either name (legacy) or ФИО-поля"})
         parent_ids = parent_ids or []
         with db.get_db() as conn:
+            tid, err = _resolve_tree_id(conn, tree_id)
+            if err:
+                return _json({"error": err})
             for ref in list(dict.fromkeys([*parent_ids, *( [spouse_id] if spouse_id else [])])):
                 if db.get_person_row(conn, ref) is None:
                     return _json({"error": f"unknown person id: {ref}"})
@@ -239,6 +309,7 @@ def build_mcp() -> FastMCP:
                 gender=gender, photo=None, photo_alt="",
                 last_name=last_name, first_name=first_name,
                 middle_name=middle_name, name_note=name_note,
+                tree_id=tid,
             )
             if bio:
                 db.create_bio_block(conn, person["id"], bio, "legacy", 0)
@@ -255,6 +326,16 @@ def build_mcp() -> FastMCP:
                 db.add_parent_child(conn, pid, person["id"])
                 created_links.append({"type": "parent_child", "parent_id": pid, "child_id": person["id"]})
             if spouse_id:
+                # P1-1 (ревью 25.12.2026): пара валидируется ДО add_family —
+                # паритет с REST create_person и соседними MCP-инструментами
+                # (add_family, add_relationship type='spouse'): сам-с-собой и
+                # cross-tree запрещены. При отказе созданный человек удаляется
+                # из транзакции (паттерн цикла validate_parent_child выше).
+                spouse_row = db.get_person_row(conn, spouse_id)
+                err = _family_pair_error(conn, person, spouse_row)
+                if err:
+                    db.delete_person_row(conn, person["id"])
+                    return _json({"error": err})
                 db.add_family(conn, person["id"], spouse_id)
                 created_links.append({"type": "family", "a": person["id"], "b": spouse_id})
         return _json({"person": person, "links": created_links})
@@ -650,6 +731,34 @@ def build_mcp() -> FastMCP:
         with db.get_db() as conn:
             db.set_meta(conn, "family_name", name)
         return _json({"family_name": name})
+
+    @mcp.tool()
+    def get_tree_notes(tree_id: str = "") -> str:
+        """Заметки дерева (текст). tree_id — UUID дерева; пусто — первое
+        дерево (если в БД несколько деревьев, tree_id обязателен — иначе
+        ошибка со списком деревьев). Возвращает {"tree_id", "notes"}."""
+        with db.get_db() as conn:
+            tid, err = _resolve_tree_id(conn, tree_id)
+            if err:
+                return _json({"error": err})
+            notes = db.get_tree_notes(conn, tid)
+            if notes is None:
+                return _json({"error": f"tree not found: {tid}"})
+            return _json({"tree_id": tid, "notes": notes})
+
+    @mcp.tool()
+    def set_tree_notes(notes: str, tree_id: str = "") -> str:
+        """Полная замена текста заметок дерева. notes — новый текст (пустая
+        строка очищает заметки). tree_id — UUID дерева; пусто — первое
+        дерево (если в БД несколько деревьев, tree_id обязателен — иначе
+        ошибка со списком деревьев). Возвращает {"tree_id", "notes"}."""
+        with db.get_db() as conn:
+            tid, err = _resolve_tree_id(conn, tree_id)
+            if err:
+                return _json({"error": err})
+            if not db.set_tree_notes(conn, tid, notes):
+                return _json({"error": f"tree not found: {tid}"})
+            return _json({"tree_id": tid, "notes": notes})
 
     @mcp.tool()
     def get_ui_settings() -> str:

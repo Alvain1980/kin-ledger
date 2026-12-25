@@ -1,13 +1,15 @@
 // viewPrefs_test.mjs — ЮНИТ-ТЕСТЫ модуля запоминания вида (src/viewPrefs.ts):
 // round-trip, известные/битые/неизвестные значения, пустое и падающее хранилище.
-// Запуск: node tests/viewPrefs_test.mjs   (Node ≥ 23.6 — type stripping для .ts)
+// Запуск: node --test tests/*.mjs   (Node ≥ 23.6 — type stripping для .ts)
 //
 // По образцу mediaNav_test.mjs: t() + счётчик, итог «viewPrefs_test: N/N PASS»,
 // exit 1 при провалах.
 //
 // Покрытия:
-//  T1 round-trip: saveView → loadView возвращает тот же режим (in-memory хранилище).
-//  T2 известные значения 'graph'/'data' читаются как есть (занарыленное хранилище).
+//  T1 round-trip: saveView → loadView возвращает тот же режим (in-memory хранилище),
+//     включая третье значение 'notes' (дельта 25.12.2026, фича «Заметки»).
+//  T2 известные значения 'graph'/'data'/'notes' читаются как есть (занарыленное
+//     хранилище).
 //  T3 битые значения (сломанный JSON, 'null', '123', '') → DEFAULT_VIEW без исключения.
 //  T4 пустое хранилище (getItem → null) → DEFAULT_VIEW.
 //  T5 хранилище-исключение (getItem/setItem бросает) → fallback без исключения.
@@ -15,6 +17,8 @@
 //  T7 контракт: DEFAULT_VIEW === 'data', VIEW_KEY === 'ft.view', saveView пишет
 //      только в VIEW_KEY (без посторонних ключей).
 //  T8 defaultStorage без localStorage (приватный режим / Node) не роняет UI.
+//  T9 'notes' переживает round-trip и не смешивается с 'graph'/'data' (регресс
+//      дельты 25.12.2026: loadView обязан принимать третье значение ViewMode).
 
 import assert from 'node:assert/strict'
 
@@ -56,6 +60,9 @@ t('T1 round-trip save → load', () => {
   assert.equal(s.map.get(VIEW_KEY), 'graph')
   saveView(s, 'data')
   assert.equal(loadView(s), 'data')
+  saveView(s, 'notes') // дельта 25.12.2026 (Заметки)
+  assert.equal(loadView(s), 'notes')
+  assert.equal(s.map.get(VIEW_KEY), 'notes')
 })
 
 t('T2 известные значения читаются как есть', () => {
@@ -64,6 +71,8 @@ t('T2 известные значения читаются как есть', () 
   assert.equal(loadView(s), 'graph')
   s.map.set(VIEW_KEY, 'data')
   assert.equal(loadView(s), 'data')
+  s.map.set(VIEW_KEY, 'notes')
+  assert.equal(loadView(s), 'notes')
 })
 
 t('T3 битые значения → DEFAULT_VIEW', () => {
@@ -90,6 +99,7 @@ t('T5 хранилище-исключение — fallback без исключе
   }
   assert.equal(loadView(boom), DEFAULT_VIEW)
   saveView(boom, 'graph') // не должно бросить
+  saveView(boom, 'notes') // не должно бросить
 })
 
 t('T6 неизвестное значение → DEFAULT_VIEW', () => {
@@ -111,6 +121,22 @@ t('T8 defaultStorage без localStorage не роняет UI', () => {
   // В Node нет window/localStorage — доступы внутри try/catch дефолта.
   assert.equal(defaultStorage.getItem(VIEW_KEY), null)
   defaultStorage.setItem(VIEW_KEY, 'graph')
+})
+
+t("T9 'notes' — отдельное значение ViewMode (регресс дельты 25.12.2026)", () => {
+  const s = memStorage()
+  // Переключение graph → notes → data не теряет режим (persist в App.tsx).
+  saveView(s, 'graph')
+  assert.equal(loadView(s), 'graph')
+  saveView(s, 'notes')
+  assert.equal(loadView(s), 'notes')
+  saveView(s, 'data')
+  assert.equal(loadView(s), 'data')
+  // 'Notes'/'NOTES'/пробелы — НЕ известные значения → DEFAULT_VIEW.
+  for (const bad of ['Notes', 'NOTES', ' notes', 'notes ']) {
+    s.map.set(VIEW_KEY, bad)
+    assert.equal(loadView(s), DEFAULT_VIEW, `неизвестное: ${JSON.stringify(bad)}`)
+  }
 })
 
 console.log(`viewPrefs_test: ${passed}/${passed + failed} PASS`)

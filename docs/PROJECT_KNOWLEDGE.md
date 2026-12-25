@@ -36,7 +36,7 @@
 | Компонент | Каталог / файл | Роль |
 |-----------|----------------|------|
 | Бэкенд | `familytree/` (`app.py`, `config.py`, `db.py`, `models.py`, `api.py`, `auth.py`, `mcp_server.py`, `seed.py`, `backup.py`), точка входа `run.py` | FastAPI + uvicorn, REST API, SQLite, роздача статики |
-| MCP-сервер | `familytree/mcp_server.py` | FastMCP, 23 инструмента; монтируется в приложение на `/mcp` (streamable HTTP) |
+| MCP-сервер | `familytree/mcp_server.py` | FastMCP, 25 инструмента; монтируется в приложение на `/mcp` (streamable HTTP) |
 | MCP-прокси | `familytree_mcp/mcp_supervisor.py` | stdio-supervisor для opencode: lifecycle `backend_start/status/stop` + прокси инструментов |
 | Desktop EXE | `exe_launcher.py`, `build_exe.py`, `KinLedger.spec`, `version_info.txt` | PyInstaller EXE (порт 8888 из `KINLEDGER.ini`): pywebview-окно + browser-fallback при сбое GUI (W8) + graceful exit (W9); single-instance мьютекс (W5); приёмочный гейт `scripts/ci_smoke.py` (CI: `.github/workflows/ci-smoke.yml`) |
 | Фронт (текущий) | `frontend-react/` | React 19, Vite, TypeScript; граф — **mermaid** |

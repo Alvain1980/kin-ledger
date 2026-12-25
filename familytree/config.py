@@ -56,7 +56,16 @@ FRONTEND_DIR: Path = PROJECT_ROOT / "frontend-react" / "dist"
 # Хост binds: env KINLEDGER_HOST (legacy FAMILYTREE_HOST), дефолт —
 # локальный (семейное приложение).
 HOST: str = _env("HOST", "127.0.0.1")
-PORT: int = int(_env("PORT", "8770"))
+# P2-8 (ревью 25.12.2026): мусорное значение порта не роняет импорт —
+# фолбэк на дефолт 8770 + предупреждение. exe_launcher валидирует порт из
+# ini; env-значение (KINLEDGER_PORT/FAMILYTREE_PORT) раньше проходило как
+# есть: «abc» → ValueError на старте.
+_raw_port = _env("PORT", "8770")
+try:
+    PORT: int = int(_raw_port)
+except ValueError:
+    print(f"[Kin Ledger] WARN: invalid KINLEDGER_PORT '{_raw_port}' — using 8770.", flush=True)
+    PORT = 8770
 
 # Сетевой режим: binds-адрес не локальный. auth_required — авторизация
 # включена в рантайме: задан env-токен ЛИБО сеть (тогда токен

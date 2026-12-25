@@ -79,6 +79,17 @@ body {
   color: var(--ink);
 }
 
+/* Глобальный reset бокс-модели (фикс бага «рамка редактора не влезает»,
+   25.12.2026): при дефолтном content-box width:100% + padding/border делают
+   элемент шире контейнера на padding+border (рамка заметок вылезала за экран
+   на ~14px при любом размере окна). border-box: padding и border — внутри
+   заданной ширины. */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
 /* ---------- каркас ---------- */
 
 .app {
@@ -3169,4 +3180,244 @@ button.feed-rel-chip:hover {
 
 .network-banner-hint {
   color: var(--muted);
+}
+
+/* ===== Экран «Заметки» (фича «Заметки», 25.12.2026; WYSIWYG — 25.12.2026):
+   per-tree rich-text редактор (screens/NotesScreen.tsx): панель форматирования
+   + contenteditable-редактор. Стили редактора самодостаточны (не из .textarea):
+   box-sizing: border-box — рамка влезает во вьюпорт при любом размере окна
+   (фикс бага переполнения рамки, 25.12.2026). ===== */
+
+.notes-screen {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 20px 20px;
+  background: var(--bg);
+}
+
+.notes-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.notes-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+/* Статус: «Сохранение…» / «Есть несохранённые изменения» / «Сохранено»
+   (role="status" — для скринридеров). */
+.notes-status {
+  flex: 1;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* Панель форматирования (WYSIWYG): кнопки в духе .btn (высота 30px — .btn-sm),
+   pill-радиус; активное состояние — акцентная обводка/глиф. */
+.notes-format {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.notes-fmt-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 30px;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: var(--well);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease;
+}
+
+.notes-fmt-btn:hover {
+  background: var(--panel);
+  border-color: var(--line-strong);
+}
+
+.notes-fmt-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* Активная кнопка: форматирование применено в точке курсора/выделения.
+   Состояния — queryCommandState на selectionchange (NotesScreen.tsx). */
+.notes-fmt-btn.is-active {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* Глифы Ж/К/Ч/S: формат виден на самой кнопке. */
+.fmt-bold {
+  font-weight: 700;
+}
+
+.fmt-italic {
+  font-style: italic;
+}
+
+.fmt-underline {
+  text-decoration: underline;
+}
+
+.fmt-strike {
+  text-decoration: line-through;
+}
+
+/* Разделитель групп кнопок (инлайн / списки / блок). */
+.notes-fmt-sep {
+  width: 1px;
+  height: 20px;
+  margin: 0 2px;
+  background: var(--line);
+}
+
+/* Уровень заголовка: select в духе .btn-sm. */
+.notes-block-select {
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: var(--well);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.notes-block-select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* Инпут ссылки (появляется в панели по кнопке «Ссылка»). */
+.notes-link-prompt {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.notes-link-prompt input {
+  width: 180px;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: var(--well);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 12px;
+  outline: none;
+}
+
+.notes-link-prompt input:focus {
+  border-color: var(--ink);
+}
+
+/* Редактор — contenteditable div (WYSIWYG, 25.12.2026): занимает остаток
+   высоты экрана. box-sizing: border-box — width:100% + padding + border
+   влезают в контейнер (фикс бага «рамка не влезает», 25.12.2026). */
+.notes-editor {
+  flex: 1;
+  min-height: 200px;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 12px 16px;
+  background: var(--well);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1.45;
+  overflow-y: auto;
+  overflow-wrap: break-word;
+  outline: none;
+  user-select: text;
+  transition: border-color 150ms ease;
+}
+
+.notes-editor:focus {
+  border-color: var(--ink);
+}
+
+/* Placeholder пустого редактора (у contenteditable нет атрибута placeholder;
+   браузерный <br>-остаток после полного удаления нормализуется в handleInput). */
+.notes-editor:empty::before {
+  content: attr(data-placeholder);
+  color: var(--muted);
+  pointer-events: none;
+}
+
+/* Форматированное содержимое внутри редактора (теги из execCommand). */
+.notes-editor h1 {
+  margin: 12px 0 8px;
+  font-size: 22px;
+  font-weight: 600;
+}
+
+.notes-editor h2 {
+  margin: 12px 0 6px;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.notes-editor h3 {
+  margin: 10px 0 6px;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.notes-editor h4,
+.notes-editor h5,
+.notes-editor h6 {
+  margin: 8px 0 6px;
+  font-weight: 600;
+}
+
+.notes-editor p {
+  margin: 0 0 8px;
+}
+
+.notes-editor ul,
+.notes-editor ol {
+  margin: 4px 0 8px;
+  padding-left: 24px;
+}
+
+.notes-editor blockquote {
+  margin: 8px 0;
+  padding: 4px 12px;
+  border-left: 3px solid var(--line-strong);
+  color: var(--muted);
+}
+
+.notes-editor a {
+  color: var(--accent);
+}
+
+/* Кнопка «Сохранить» в неактивном состоянии (текст не менялся / идёт запись). */
+.notes-toolbar .btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.notes-error {
+  color: var(--danger);
 }

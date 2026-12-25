@@ -112,6 +112,16 @@ export interface Family {
  * Дерево (макро-уровень, таблица trees): одна БД → много деревьев.
  * Контракт: models.Tree (GET /api/trees, POST/PATCH /api/trees/{id}).
  */
+/** Заметки дерева (GET /api/trees/{id}/notes) — фича «Заметки», 25.12.2026. */
+export interface TreeNotes {
+  notes: string
+}
+
+/** Body PUT /api/trees/{id}/notes — полная замена текста заметок. */
+export interface TreeNotesUpdate {
+  notes: string
+}
+
 export interface Tree {
   id: string
   name: string

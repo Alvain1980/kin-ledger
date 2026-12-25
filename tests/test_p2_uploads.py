@@ -209,6 +209,81 @@ def test_delete_tree_removes_media_files(client):
     assert not f.exists()
 
 
+# ---------------- Ревью 25.12 (#2): файлы-аватары при удалении людей
+
+
+def test_delete_person_removes_avatar_files(client):
+    """Ревью 25.12 (#2): аватары people.photo/photo_alt (локальные файлы под
+    data/media/<pid>/) удаляются с диска при delete_person; без фикса
+    файлы-аватары оставались сиротами (сбор путей шёл только по media)."""
+    pid = _mk_person(client)
+    rel = f"media/{pid}/avatar.jpg"
+    alt_rel = f"media/{pid}/avatar-alt.jpg"
+    for r in (rel, alt_rel):
+        f = db.DATA_DIR / r
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(b"jpeg-bytes")
+    r = client.patch(f"/api/people/{pid}", json={"photo": rel, "photo_alt": alt_rel})
+    assert r.status_code == 200, r.text
+    assert r.json()["photo"] == rel
+    assert r.json()["photo_alt"] == alt_rel
+
+    r = client.delete(f"/api/people/{pid}")
+    assert r.status_code == 200, r.text
+    assert not (db.DATA_DIR / rel).exists()
+    assert not (db.DATA_DIR / alt_rel).exists()
+
+
+def test_delete_person_avatar_url_not_local(client):
+    """Ревью 25.12 (#2): фото — внешний http(s) URL: удаление человека не
+    трогает диск и не падает (URL — не локальный путь, в сбор не попадает)."""
+    pid = _mk_person(client)
+    r = client.patch(
+        f"/api/people/{pid}", json={"photo": "https://example.com/a.jpg"}
+    )
+    assert r.status_code == 200, r.text
+    r = client.delete(f"/api/people/{pid}")
+    assert r.status_code == 200, r.text
+
+
+def test_mcp_delete_person_removes_avatar_file(client):
+    """Ревью 25.12 (#2): MCP delete_person (паритет REST) также удаляет
+    файл-аватар с диска — collect_media_source_paths общий для обоих слоёв."""
+    import asyncio
+    import json
+
+    from familytree.mcp_server import build_mcp
+
+    pid = _mk_person(client)
+    rel = f"media/{pid}/avatar.jpg"
+    f = db.DATA_DIR / rel
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_bytes(b"jpeg-bytes")
+    with db.get_db() as conn:
+        db.update_person_row(conn, pid, {"photo": rel})
+    mcp = build_mcp()
+    _blocks, result = asyncio.run(mcp.call_tool("delete_person", {"id": pid}))
+    assert json.loads(result["result"]).get("ok") is True
+    assert not f.exists()
+
+
+def test_delete_tree_removes_avatar_files(client):
+    """Ревью 25.12 (#2): удаление дерева снимает и файлы-аватары его людей
+    (сбор путей идёт по всем людям дерева)."""
+    t = client.post("/api/trees", json={"name": "Дерево"}).json()["id"]
+    pid = _mk_person(client, "Ветвь")
+    rel = f"media/{pid}/avatar.png"
+    f = db.DATA_DIR / rel
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_bytes(b"png-bytes")
+    r = client.patch(f"/api/people/{pid}", json={"photo": rel})
+    assert r.status_code == 200, r.text
+
+    r = client.delete(f"/api/trees/{t}")
+    assert r.status_code == 200, r.text
+    assert not f.exists()
+
+
 # ------------------------------- P2-11: delete_media против подменённого пути
 
 

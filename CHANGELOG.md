@@ -5,6 +5,114 @@ All notable changes to **Kin Ledger** («Родовое») are documented in thi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1] - 2026-12-25
+
+### Added
+
+- **Per-tree notes («Заметки»)**: the topbar view toggle gains a third mode —
+  «Заметки»/«Notes» — a text editor for the current tree's notes. Notes are
+  stored per tree in the `trees.notes` column (idempotent migration
+  `_migrate_tree_notes`, following the `families.note` pattern) and exposed via
+  `GET /api/trees/{id}/notes` and `PUT /api/trees/{id}/notes` (404 for an
+  unknown tree; full replacement — an empty string is a legal state). The editor
+  saves on button click and auto-saves after an 800 ms debounce; switching trees
+  flushes unsaved text to the previous tree and reloads notes for the new one.
+  The selected view persists in `localStorage` (`ft.view` now accepts `notes`).
+  i18n: `app.viewNotes` + `notes.*` keys in ru/en.
+
+- **WYSIWYG notes editing** (owner decision, 25.12.2026): the notes editor is now
+  a rich-text editor — `contenteditable` + a formatting panel (bold, italic,
+  underline, strikethrough, bulleted/numbered lists, headings H1–H3, links,
+  blockquotes); buttons reflect the state at the cursor/selection point
+  (`queryCommandState` on `selectionchange`). Notes are stored as HTML strings in
+  `trees.notes`; the API contract is unchanged (GET/PUT still exchange a plain
+  string). A client-side allowlist sanitizer (`frontend-react/src/notesHtml.ts`)
+  guards loading, paste/drop and saving (script/style/iframe/object/embed/img,
+  `on*` handlers, `javascript:`/`data:` URLs are stripped). Legacy plain-text
+  notes migrate on load (escaping + `\n` → `<br>`). i18n: new `notes.*` keys in
+  ru/en.
+
+- **MCP notes tools**: `get_tree_notes` / `set_tree_notes` expose the per-tree
+  notes to AI agents (parity with the REST `GET/PUT /api/trees/{id}/notes`);
+  the MCP supervisor proxies them to the backend.
+
+### Changed
+
+- **CI runs the test suite** (review P2-5): `ci-smoke.yml` gains a `tests` job
+  (pytest + `node --test tests/*.mjs` + `tsc --noEmit`) alongside the existing
+  EXE build/smoke — previously CI only built and smoke-tested the executable.
+
+- **MCP tree-aware tools** (owner directive, 25.12.2026): the tree-level tools
+  (`tree_overview`, `list_people`, `get_tree_structure`, `add_person`,
+  `get_tree_notes`, `set_tree_notes`) now accept an optional `tree_id`. Empty →
+  the first tree; if the database has several trees, `tree_id` is required —
+  omitting it returns an error listing the available trees (id + name) instead
+  of guessing the first. People, generations, families and notes are scoped to
+  one tree; `list_people` search (`query`) is scoped by `tree_id` at the SQL
+  level. The MCP supervisor proxies `tree_id` through to the backend. Per-person
+  tools are unchanged (a person id is globally unique).
+
+### Fixed
+
+- **Notes editor frame no longer overflows horizontally** (bug, 25.12.2026): the
+  project had zero `box-sizing` declarations — the default content-box +
+  `width: 100%` + padding/border made the editor wider than its container by the
+  padding+border amount (~14px) at any window size. Added a global reset
+  `*, *::before, *::after { box-sizing: border-box; }` (plus an explicit
+  `box-sizing` on `.notes-editor`); other form fields now fit their containers
+  too.
+
+- **Backup inspection of corrupted archives**: `inspect_archive` now also catches
+  `zlib.error` (a broken deflate stream inside `testzip()`), not just
+  `zipfile.BadZipFile` — a corrupted `.kinbackup` returns a clean `BackupError`
+  (400) instead of an unhandled 500. Found by `test_inspect_corrupted_zip` after
+  the `trees.notes` column shifted the export layout.
+
+- **MCP `add_person` validates the spouse pair** (review P1-1): a cross-tree or
+  self spouse is rejected before `add_family` (parity with REST `create_person`
+  and the sibling MCP tools); the just-created person is rolled back atomically
+  (`ON DELETE CASCADE` removes any parent edges). Previously a cross-tree spouse
+  was silently accepted. Two regression tests added.
+
+- **Mermaid label escaping closes an XSS/structure hole** (review P1-3):
+  `escapeLabel` escapes `& < > "` (as `#amp;`/`#lt;`/`#gt;`/`#quot;`) and turns
+  control characters (C0/C1, incl. newlines) into spaces, so a person name can
+  no longer inject markup or break the graph layout. `securityLevel` stays
+  `loose` (mermaid 12 only wires node-click directives under it) — the fix is at
+  the source.
+
+- **Invalid `KINLEDGER_PORT` no longer crashes startup** (review P2-8): a
+  non-numeric port falls back to the default `8770` with a logged warning
+  instead of raising `ValueError` at import time.
+
+- **README release links** point to `v0.3.0` instead of `v0.2.0` (review LOW-9).
+
+- **Deleting a person or tree now removes their avatar files** (review P1-2):
+  `collect_media_source_paths` gathered only `media.source_path`, so
+  `people.photo`/`photo_alt` (avatar files written under `data/media/<pid>/` by
+  `set_avatar`/uploads) were left orphaned on disk after `DELETE /api/people/{id}`,
+  `DELETE /api/trees/{id}` and MCP `delete_person`. The collector now also picks up
+  local photo/photo_alt paths — empty values and external http(s) URLs skipped,
+  deduplicated against media sources; fixing this single collection point repairs
+  all three deletion paths at once. Regression tests added.
+
+- **Backup import rejects zip bombs** (review P2-6): `_safe_extract` checked
+  zip-slip but placed no bound on decompressed size or entry count, so a
+  malicious `.kinbackup` could exhaust disk/memory. Before `extractall` it now
+  refuses archives with more than 50 000 entries, more than 2 GiB decompressed, or
+  a compression ratio above 100x (ratio enforced only for archives ≥64 MiB, where
+  it is not noisy); any breach raises `BackupError` → HTTP 400 without touching the
+  destination. Legitimate backups (media already compressed) stay well under the
+  limits. Regression tests added.
+
+- **`compute_generations` no longer recurses** (review P2-7): generation depth
+  equalled the chain length, so a tree deeper than ~1000 generations raised
+  `RecursionError` → 500 on `GET /api/tree`. The recursive `gen()` is replaced by
+  an explicit-stack DFS with memoization; semantics are unchanged (gen = 0 without
+  parents, else 1 + max(parents); a parent already in progress — a cycle —
+  contributes 0). Tests cover 1200-generation chains, cycles, self-loops, diamonds
+  and a REST regression.
+
 ## [0.3.0] - 2026-12-25
 
 ### Added

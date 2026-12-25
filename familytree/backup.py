@@ -33,6 +33,7 @@ import sqlite3
 import tempfile
 import uuid
 import zipfile
+import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -55,6 +56,19 @@ _FOLDER_DB_CANDIDATES = (
     "familytree.db",
     os.path.join("data", "familytree.db"),
 )
+
+# Ревью 25.12 (#6): лимиты распаковки .kinbackup — защита от zip-бомб.
+# Легитимный архив содержит медиа (на файл: фото до 100 МБ, видео до 500 МБ —
+# api.PHOTO_MAX_BYTES/VIDEO_MAX_BYTES), поэтому лимиты мягкие: суммарно 2 ГиБ
+# распакованных байт и 50 000 записей. Дополнительно ratio-проверка: у
+# легитимного архива сжатие умеренное (медиа уже сжато, снимок БД —
+# сжимаемость SQLite), архивы с экстремальным сжатием (классическая zip-бомба
+# вроде 42.zip: 42 КБ -> 4.5 ГБ) отклоняются. Ratio считается только для
+# архивов >= 64 МиБ распакованных байт — на мелких архивах ratio шумный.
+_MAX_EXTRACT_FILES = 50_000
+_MAX_EXTRACT_TOTAL_BYTES = 2 * 1024 * 1024 * 1024  # 2 ГиБ
+_MAX_EXTRACT_RATIO = 100
+_RATIO_CHECK_MIN_BYTES = 64 * 1024 * 1024  # 64 МиБ
 
 
 def default_archive_name() -> str:
@@ -275,7 +289,12 @@ def inspect_archive(archive_path: Path) -> dict:
             if _MANIFEST_ENTRY not in names:
                 raise BackupError(f"archive has no {_MANIFEST_ENTRY}")
             raw = zf.read(_MANIFEST_ENTRY)
-    except zipfile.BadZipFile as exc:
+    # BadZipFile — битый центральный каталог/заголовок; zlib.error — битый
+    # deflate-поток внутри testzip() (Python поднимает его наружу, не оборачивая
+    # в BadZipFile): без этого ловца повреждённый архив давал бы 500 вместо
+    # аккуратного BackupError/400. Найдено тестом test_inspect_corrupted_zip
+    # при смене раскладки архива (колонка trees.notes, 25.12.2026).
+    except (zipfile.BadZipFile, zlib.error) as exc:
         raise BackupError(f"not a valid zip archive: {path} ({exc})") from exc
     try:
         manifest = json.loads(raw.decode("utf-8"))
@@ -292,10 +311,20 @@ def inspect_archive(archive_path: Path) -> dict:
 
 
 def _safe_extract(archive_path: Path, dest_dir: Path) -> None:
-    """Распаковка с защитой от zip-slip: абсолютные пути, буквы дисков и '..'
-    в именах — reject (BackupError), распаковка НЕ производится."""
+    """Распаковка с защитой от zip-slip и zip-бомб (ревью 25.12 #6).
+
+    Zip-slip: абсолютные пути, буквы дисков и '..' в именах — reject
+    (BackupError), распаковка НЕ производится.
+    Zip-бомба: до распаковки суммируются file_size всех записей и их число;
+    превышение _MAX_EXTRACT_FILES / _MAX_EXTRACT_TOTAL_BYTES — reject. Ratio-
+    проверка (распакованное/сжатое > _MAX_EXTRACT_RATIO, для архивов >=
+    _RATIO_CHECK_MIN_BYTES) отклоняет архивы с экстремальным сжатием,
+    укладывающиеся в байтовый лимит. BackupError слой HTTP/MCP маппит в 400 —
+    диск/память не исчерпываются.
+    """
     with zipfile.ZipFile(archive_path) as zf:
-        for info in zf.infolist():
+        infos = zf.infolist()
+        for info in infos:
             name = info.filename
             if (
                 Path(name).is_absolute()
@@ -303,6 +332,28 @@ def _safe_extract(archive_path: Path, dest_dir: Path) -> None:
                 or ".." in Path(name).parts
             ):
                 raise BackupError(f"archive contains unsafe path: {name!r}")
+        total_bytes = sum(info.file_size for info in infos)
+        if len(infos) > _MAX_EXTRACT_FILES:
+            raise BackupError(
+                f"archive has too many entries: {len(infos)} "
+                f"(limit {_MAX_EXTRACT_FILES})"
+            )
+        if total_bytes > _MAX_EXTRACT_TOTAL_BYTES:
+            raise BackupError(
+                f"archive expands to {total_bytes} bytes "
+                f"(limit {_MAX_EXTRACT_TOTAL_BYTES}) — refusing to extract"
+            )
+        compressed_bytes = sum(info.compress_size for info in infos)
+        if (
+            total_bytes >= _RATIO_CHECK_MIN_BYTES
+            and compressed_bytes > 0
+            and total_bytes > _MAX_EXTRACT_RATIO * compressed_bytes
+        ):
+            ratio = total_bytes / compressed_bytes
+            raise BackupError(
+                f"archive compression ratio is {ratio:.0f}x "
+                f"(limit {_MAX_EXTRACT_RATIO}x) — refusing to extract"
+            )
         zf.extractall(dest_dir)
 
 

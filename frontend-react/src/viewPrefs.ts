@@ -1,13 +1,15 @@
-// viewPrefs.ts — чистая логика запоминания активного вида ('graph' | 'data') между
-// перезагрузками страницы (F5). Решение владельца данных от 20.12.2026: выбранный
-// режим просмотра должен запоминаться. Хранилище — клиентское localStorage (переживает
-// перезапуск браузера), БЕЗ бэкенда и без разделения пользователей.
+// viewPrefs.ts — чистая логика запоминания активного вида ('graph' | 'data' | 'notes')
+// между перезагрузками страницы (F5). Решение владельца данных от 20.12.2026:
+// выбранный режим просмотра должен запоминаться. Хранилище — клиентское localStorage
+// (переживает перезапуск браузера), БЕЗ бэкенда и без разделения пользователей.
+// Дельта 25.12.2026 (фича «Заметки»): третье значение 'notes' — текстовый экран
+// заметок текущего дерева (screens/NotesScreen.tsx).
 //
 // Без React (по образцу src/mediaNav.ts): юнит-тесты импортируют модуль напрямую
 // (tests/viewPrefs_test.mjs, node type stripping). Runtime-импортов у модуля нет.
 
-/** Активный режим просмотра: граф или данные. */
-export type ViewMode = 'graph' | 'data'
+/** Активный режим просмотра: граф, данные или заметки. */
+export type ViewMode = 'graph' | 'data' | 'notes'
 
 /**
  * Дефолтный вид — 'data' (продуктовое решение). Тот же fallback
@@ -51,6 +53,7 @@ export const defaultStorage: ViewStorage = {
 /**
  * Читает активный вид: битое/неизвестное значение, пустое хранилище или
  * недоступное хранилище (исключение из getItem) → DEFAULT_VIEW, без исключения.
+ * Известные значения: 'graph' | 'data' | 'notes' (дельта 25.12.2026).
  */
 export function loadView(storage: ViewStorage): ViewMode {
   let raw: string | null = null
@@ -59,7 +62,7 @@ export function loadView(storage: ViewStorage): ViewMode {
   } catch {
     return DEFAULT_VIEW
   }
-  return raw === 'graph' || raw === 'data' ? raw : DEFAULT_VIEW
+  return raw === 'graph' || raw === 'data' || raw === 'notes' ? raw : DEFAULT_VIEW
 }
 
 /**

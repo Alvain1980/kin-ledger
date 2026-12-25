@@ -166,7 +166,8 @@ Body — произвольный набор полей Person (`name`, `role`, 
 
 ### `DELETE /api/people/{id}` → `{"ok": true}`
 - Связи (`parent_child`, `families`) и строки `media` удаляются **каскадом**.
-- **Файлы медиа на диске остаются** (очищает их только `DELETE /api/media/{id}`).
+- **Файлы медиа удаляются с диска** (P2-10: пути собираются до удаления записи,
+  файлы удаляются после коммита транзакции — как в коде `delete_person`).
 - 404, если человека нет.
 
 ### `POST /api/people/{child_id}/parents` → `{"ok": true}`
@@ -291,6 +292,21 @@ Body (JSON): `{"name": "str"}`. Переименовывает дерево; о�
 Удаляет дерево **вместе со всеми людьми этого дерева** (и их связями, и media-строками;
 families числятся явно — у них нет FK-каскада). 404, если дерева нет.
 
+#### `GET /api/trees/{id}/notes` → `{"notes": "str"}` и `PUT /api/trees/{id}/notes`
+Заметки дерева (фича «Заметки», 25.12.2026): per-tree заметки, у каждого дерева свои
+заметки; хранение — колонка `trees.notes` (идемпотентная миграция `_migrate_tree_notes`,
+образец — `families.note`). С 25.12.2026 заметки — **HTML** (WYSIWYG-редактор):
+сервер хранит и возвращает непрозрачную строку, политика доверия контента —
+полностью на клиенте.
+- `GET` — HTML-строка заметок дерева (`""`, если заметок нет). 404, если дерева нет.
+- `PUT` body (JSON): `{"notes": "str"}` — полная замена HTML-строки (пустая строка —
+  легальное состояние «заметок нет»). Ответ — `{"notes": "str"}` (принятая строка).
+  404, если дерева нет; 422 — `notes` отсутствует или не строка.
+- Санитизация (allowlist тегов/атрибутов, `frontend-react/src/notesHtml.ts`) — на
+  клиенте: при загрузке (legacy-миграция обычного текста → HTML), при вставке/drop
+  из буфера и защитно при сохранении. Legacy-заметки из обычного текста мигрируют
+  на клиенте при загрузке в редактор (эскейп + переводы строк → `<br>`).
+
 ### `GET /api/ui/settings` и `PATCH /api/ui/settings`
 Настройки интерфейса, хранятся в `meta` (ключ `ui.settings`), всегда полный объект:
 ```json
@@ -333,10 +349,10 @@ families числятся явно — у них нет FK-каскада). 404,
 
 ## MCP
 MCP-сервер «familytree» (FastMCP, mcp SDK) смонтирован в этом же приложении на
-**`/mcp`** (streamable HTTP). Инструменты (23):
-`tree_overview`, `list_people(query?)`, `get_person(id_or_name)` (в карточке — поля
-`blocks`, `families`), `get_tree_structure`,
-`add_person(name?, role?, years?, bio?, gender?, parent_ids?[], spouse_id?, last_name?, first_name?, middle_name?, name_note?)` — нужно хотя бы одно из name/last_name/first_name (иначе в ответе `{"error": …}`, человек не создаётся),
+**`/mcp`** (streamable HTTP). Инструменты (25):
+`tree_overview(tree_id?)`, `list_people(query?, tree_id?)`, `get_person(id_or_name)` (в карточке — поля
+`blocks`, `families`), `get_tree_structure(tree_id?)`,
+`add_person(name?, role?, years?, bio?, gender?, parent_ids?[], spouse_id?, last_name?, first_name?, middle_name?, name_note?, tree_id?)` — нужно хотя бы одно из name/last_name/first_name (иначе в ответе `{"error": …}`, человек не создаётся),
 `add_family(person_id, person_b, marriage_date?, end_date?, end_reason?, note?)`,
 `update_family(family_id, marriage_date?, end_date?, end_reason?, note?)`,
 `remove_family(family_id)`,
@@ -344,13 +360,25 @@ MCP-сервер «familytree» (FastMCP, mcp SDK) смонтирован в э�
 `remove_relationship(a_id, b_id, type)`, `attach_media(person_id, source, kind?, title?, description?)`,
 `list_media(person_id)`, `delete_media(person_id, media_id)`, `update_media(media_id, kind?, title?, description?, rotation?)`,
 `set_avatar(person_id, source)`,
-`set_family_name(name)`, `get_ui_settings()`, `update_ui_settings(patch_json)`,
+`set_family_name(name)`,
+`get_tree_notes(tree_id?)`, `set_tree_notes(notes, tree_id?)`,
+`get_ui_settings()`, `update_ui_settings(patch_json)`,
 `add_bio_block(id_or_name, category, text, ord?)`, `update_bio_block(block_id, category?, text?, ord?)`,
 `delete_bio_block(block_id)`.
 `type` связи: `"parent_child"` (a=родитель, b=ребёнок) или `"spouse"` (алиас
 `add_family`/`remove_family` без дат).
 `source` медиа/аватара — локальный путь (копируется в `data/media/<pid>/`) или URL.
 Инструменты возвращают структурированный JSON-текст.
+
+**`tree_id` (директива владельца 25.12.2026):** tree-уровневые тулы
+(`tree_overview`, `list_people`, `get_tree_structure`, `add_person`,
+`get_tree_notes`, `set_tree_notes`) принимают необязательный `tree_id`. Пусто →
+берётся первое дерево; если в БД НЕСКОЛЬКО деревьев — `tree_id` обязателен:
+пропуск возвращает ошибку со списком деревьев (id + имя), первое дерево НЕ
+угадывается. Люди, поколения, семьи и заметки скоупятся по одному дереву;
+поиск `list_people(query)` фильтруется по `tree_id` на уровне SQL. Per-person
+тулы (`get_person`/`update_person`/`delete_person`, медиа, био, семьи, связи)
+`tree_id` не требуют — id человека глобально уникален.
 
 ## Данные
 - `data/kinledger.db` — SQLite (WAL), только метаданные; BLOB нет.
@@ -561,7 +589,7 @@ Authorization: Bearer <token>
 
 ### Публичные эндпоинты
 
-- **`GET /api/meta`** — без токена. Ответ: `{"network_mode": bool, "auth_required": bool, "token_source": "env"|"file"|null}`; auth_required — ЖИВОЙ статус провайдера (env или файл на текущий момент), token_source (W10, 24.12.2026) — источник актуального токена для честных хинтов TokenGate (значение токена НЕ раскрывается — маршрут публичный); фронт использует для TokenGate и network-баннера.
+- **`GET /api/meta`** — без токена. Ответ: `{"network_mode": bool, "auth_required": bool, "token_source": "env"|"file"|null, "version": str}`; auth_required — ЖИВОЙ статус провайдера (env или файл на текущий момент), token_source (W10, 24.12.2026) — источник актуального токена для честных хинтов TokenGate (значение токена НЕ раскрывается — маршрут публичный), version (24.12.2026) — версия приложения из `familytree.__version__` (ЕДИНСТВЕННЫЙ источник версии для UI, блок «О проекте»); фронт использует для TokenGate, network-баннера и отображения версии.
 - Статика фронта (`/`, ассеты) — без токена (сам UI не секрет; доступ к данным закрывает auth).
 
 ### Управление ключом (дельта 22.12.2026)

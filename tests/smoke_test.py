@@ -532,6 +532,7 @@ async def mcp_roundtrip() -> None:
         "update_media", "set_avatar", "set_family_name", "get_ui_settings", "update_ui_settings",
         "add_bio_block", "update_bio_block", "delete_bio_block",
         "add_family", "update_family", "remove_family",
+        "get_tree_notes", "set_tree_notes",
     }
     check("mcp_tools_list", len(tools) >= 15 and expected <= names,
           f"count={len(tools)} missing={sorted(expected - names)}")

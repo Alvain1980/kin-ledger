@@ -16,6 +16,7 @@ No cloud, no telemetry — one process, one database, your data stays with you.
 
 - **Family tree graph** — generations layout, pan/zoom, path search between people.
 - **Data & media archive** — people, families, biographies, photos, video and documents.
+- **Per-tree notes** — a rich-text editor for the current tree's notes, auto-saved.
 - **Themes & two languages** — dark/light themes, Russian and English.
 - **AI via MCP** — connect an AI agent (Model Context Protocol) to read and edit
   the tree through dialogue; a settings toggle turns it on (off by default).
@@ -27,7 +28,7 @@ Three ways to run Kin Ledger — from the easiest to the most involved.
 ### ① Windows EXE — the easiest way
 
 Download **KinLedger.exe** (~30 MB) from the
-[v0.2.0 release page](https://github.com/Alvain1980/kin-ledger/releases/tag/v0.2.0)
+[v0.3.0 release page](https://github.com/Alvain1980/kin-ledger/releases/tag/v0.3.0)
 and double-click it. The server starts and the app opens in its own desktop
 window at **http://localhost:8888** (if the desktop window fails to start, your
 browser opens instead).
@@ -104,6 +105,11 @@ manually; to re-seed later: `python -m familytree.seed --reset`.
 - **Data** — feeds of people and families/unions; each person has a biography
   of categorized blocks, relatives, and a media archive (photos, video,
   document scans) with rotation and fullscreen viewing.
+- **Notes** — a rich-text (WYSIWYG) editor for the current tree's notes:
+  bold/italic/underline/strikethrough, bulleted and numbered lists, headings,
+  links and blockquotes; stored per tree as HTML, saves on an explicit button
+  and auto-saves after an 800 ms debounce; pasted content is sanitized
+  client-side.
 - **Themes and settings** — dark (Night, the default) and light (Day) themes,
   font choice, font size, node (circle) size and background texture — all in
   the settings drawer: Appearance / Language / Integration / Data / About.
@@ -114,7 +120,7 @@ manually; to re-seed later: `python -m familytree.seed --reset`.
   before any import (see [Backup and restore](#backup-and-restore)).
 - **Two languages out of the box** — Russian by default, English included;
   new languages are plain resource files (see [Adding a language](#adding-a-language)).
-- **AI integration** — an MCP server on `/mcp` (streamable HTTP) with 23 tools
+- **AI integration** — an MCP server on `/mcp` (streamable HTTP) with 25 tools
   for the whole tree; a settings toggle turns it off (then the server answers 403).
 - **No cloud** — your data: a single SQLite database (WAL), a single process,
   zero telemetry.
@@ -141,7 +147,7 @@ kin-ledger/
     app.py                  # app assembly: REST + /mcp + static frontend
     api.py                  # REST /api/* routes
     auth.py                 # bearer-token ASGI wrapper (wrap_auth)
-    mcp_server.py           # 23 FastMCP tools (streamable HTTP)
+    mcp_server.py           # 25 FastMCP tools (streamable HTTP)
     db.py / models.py       # schema and migrations (SQLite, WAL)
     seed.py                 # synthetic demo family (auto-seed on empty DB)
     ui_settings.py          # UI settings (meta key ui.settings)
@@ -151,14 +157,14 @@ kin-ledger/
     mcp_supervisor.py       # stdio supervisor proxy for MCP clients
   frontend-react/
     src/
-      App.tsx               # top bar, Graph ↔ Data switch, toasts
+      App.tsx               # top bar, Data ↔ Graph ↔ Notes switch, toasts
       mermaidGraph.ts       # tree graph construction in mermaid
       desktop.ts            # pywebview js_api bridge: desktop token auto-login (W10) + backup dialogs
       backupClient.ts       # backup HTTP layer (export/import/inspect) + pure helpers
       tokenHint.ts          # TokenGate hint scenarios (network/file/env)
       layout/               # generation rows (couples on one level)
       components/           # MermaidGraph, PersonFeed, drawers, dialogs
-      screens/              # DataScreen + person filter
+      screens/              # DataScreen, NotesScreen + person filter
       i18n/                 # ru/en locales + plurals (auto-discovery)
       styles/app.css        # themes (light/dark/print)
     tests/                  # headless unit tests + Playwright QA
@@ -172,8 +178,8 @@ Stack versions, build notes and testing: [frontend-react/README.md](frontend-rea
 ## AI integration (MCP)
 
 The app exposes its data over MCP: endpoint `/mcp`, streamable HTTP transport
-(requires the `Accept: text/event-stream` header). **23 tools** cover the whole
-tree — people, unions, relationships, biography blocks, media and UI settings —
+(requires the `Accept: text/event-stream` header). **25 tools** cover the whole
+tree — people, unions, relationships, biography blocks, media, tree notes and UI settings —
 at parity with the REST API.
 
 **MCP is off by default.** On a first run the integration is inactive — a
