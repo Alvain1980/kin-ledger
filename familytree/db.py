@@ -151,6 +151,55 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+# ------------------------------------------------------------- revision
+
+REVISION_META_KEY = "revision"
+
+
+def bump_revision(conn: sqlite3.Connection) -> None:
+    """Инкремент счётчика ревизии (meta 'revision'); вызывается из get_db и из
+    additive-импорта backup.py (пишет своим соединением в обход get_db).
+
+    Вызывать ДО коммита, внутри той же транзакции, что и запись данных —
+    читатель видит данные и revision атомарно. Инкремент через SQLite
+    (READ COMMITTED + write-lock): параллельные писатели сериализуются,
+    пропусков нет.
+
+    Край (M1, ревью 26.12.2026): get_db решает об инкременте по
+    conn.total_changes, который кумулятивен и НЕ уменьшается при
+    conn.rollback() — если пользовательский код внутри with get_db() сам
+    откатил транзакцию, revision всё равно вырастет. Безвредно: лишний
+    reload фронта (перечитал то же состояние), данные не искажаются;
+    пин-тест — tests/test_revision.py.
+    """
+    conn.execute(
+        "INSERT INTO meta(key, value) VALUES(?, '1') "
+        "ON CONFLICT(key) DO UPDATE SET value = CAST(meta.value AS INTEGER) + 1",
+        (REVISION_META_KEY,),
+    )
+
+
+def get_revision(conn: sqlite3.Connection) -> int:
+    """Монотонная «сигнатура изменений» БД — ФОРМАТ: целое ЧИСЛО (int).
+
+    Счётчик инкрементов всех записей БД (ключ 'revision' в meta). Растёт при
+    ЛЮБОЙ записи через get_db (REST, MCP, прямой SQL — один инкремент на
+    DML-транзакцию). На полностью пустой БД без записей счётчика в meta нет →
+    0 (seed_if_empty на пустой БД — no-op, записей не делает). Почему не
+    MAX(updated_at):
+    now_iso() имеет точность до секунды (две записи в одну секунду дали бы
+    одинаковое значение), а при удалении строк MAX немонотонен — счётчик
+    растёт при ЛЮБОЙ записи и не откатывается.
+    """
+    raw = get_meta(conn, REVISION_META_KEY)
+    if raw is None:
+        return 0
+    try:
+        return int(raw)
+    except ValueError:
+        return 0
+
+
 def _rename_legacy_db() -> None:
     """Legacy-авто rename файла БД familytree.db → kinledger.db (24.12.2026).
 
@@ -198,10 +247,30 @@ def _connect() -> sqlite3.Connection:
 
 @contextmanager
 def get_db() -> Iterator[sqlite3.Connection]:
-    """Коннекст-менеджер: один коммит в конце, откат при ошибке."""
+    """Коннекст-менеджер: один коммит в конце, откат при ошибке.
+
+    Ревизия (автообновление фронта, 26.12.2026): если транзакция что-то
+    записала (total_changes вырос — DML без учёта SELECT), перед коммитом
+    инкрементим счётчик ревизии (meta 'revision'). Так ЛЮБАЯ запись —
+    REST, MCP, сид, прямой SQL — поднимает revision в одной транзакции;
+    read-only транзакции счётчик не трогают.
+
+    Край (M1, ревью 26.12.2026): conn.total_changes кумулятивен на
+    соединение и НЕ уменьшается при conn.rollback() — если пользовательский
+    код внутри with get_db() сам откатил транзакцию, revision всё равно
+    вырастет (лишний reload фронта, безвредно; пин-тест —
+    tests/test_revision.py).
+    """
     conn = _connect()
+    # total_changes кумулятивен на соединение; соединение создаётся НОВЫМ на
+    # каждый get_db, поэтому changes_before фактически всегда 0. Сравнение
+    # «после > до» оставлено явным: смысл «инкрементим, только если
+    # транзакция что-то записала» читается без знания про новизну соединения.
+    changes_before = conn.total_changes
     try:
         yield conn
+        if conn.total_changes > changes_before:
+            bump_revision(conn)
         conn.commit()
     except Exception:
         conn.rollback()

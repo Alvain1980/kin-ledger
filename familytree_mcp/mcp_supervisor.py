@@ -225,7 +225,7 @@ mcp = FastMCP(
         "update_person, delete_person, add_family, update_family, "
         "remove_family, add_relationship, remove_relationship, "
         "attach_media, list_media, delete_media, update_media, set_avatar, set_family_name, "
-        "get_tree_notes, set_tree_notes) проксируются "
+        "get_tree_notes, set_tree_notes, get_revision) проксируются "
         "в бэкенд; при остановленном бэкенде вернут подсказку запустить его. "
         "Tree-уровневые тулы (tree_overview, list_people, get_tree_structure, "
         "add_person, get_tree_notes, set_tree_notes) принимают необязательный "
@@ -654,6 +654,14 @@ async def set_tree_notes(notes: str, tree_id: str = "") -> str:
     в БД несколько деревьев, tree_id обязателен — иначе ошибка со списком
     деревьев). [proxy]"""
     return await _proxy("set_tree_notes", {"notes": notes, "tree_id": tree_id})
+
+
+@mcp.tool()
+async def get_revision() -> str:
+    """Монотонная сигнатура изменений БД: целое число — счётчик ВСЕХ
+    записей (REST, MCP, сид). Паритет REST GET /api/revision; фронтовое
+    автообновление. Возвращает {"revision": <int>}. [proxy]"""
+    return await _proxy("get_revision", {})
 
 
 @mcp.tool()

@@ -35,6 +35,7 @@ import NotesScreen from './screens/NotesScreen'
 import { useLang } from './i18n'
 import { defaultStorage, loadView, saveView, type ViewMode } from './viewPrefs'
 import { authFetch, getToken, onUnauthorized, setToken } from './api/token'
+import { getRevision, revisionChanged } from './api/revision'
 import { getDesktopToken } from './desktop'
 
 // Дефолты = бэкенд (UiSettings в familytree/models.py, контракт cd26535);
@@ -100,6 +101,24 @@ export default function App() {
   // Ключ перезагрузки: инкремент после ввода токена в TokenGate — эффект
   // load() переподнимается уже с заголовком Authorization.
   const [reloadKey, setReloadKey] = useState(0)
+  // Последняя известная ревизия БД (GET /api/revision, автообновление при
+  // внешних изменениях 26.12.2026). null — ещё не получали (первая загрузка).
+  const revisionRef = useRef<number | null>(null)
+  // Ключ перезагрузки заметок: инкремент заставляет NotesScreen перечитать
+  // заметки (refreshKey входит в deps его загрузочного эффекта).
+  const [notesRefreshKey, setNotesRefreshKey] = useState(0)
+  // Синхронизация ревизии (best-effort: ошибки глотаем — следующий опрос/
+  // focus повторит). Вызывается ПЕРЕД запросом данных (начальная загрузка и
+  // reloadTree): изменение, упавшее между синком и загрузкой, поймает
+  // следующий опрос (лишняя перезагрузка безвредна), а синк после — риск
+  // пропустить изменение.
+  const syncRevision = useCallback(async () => {
+    try {
+      revisionRef.current = await getRevision()
+    } catch {
+      // сервер недоступен — пропускаем цикл
+    }
+  }, [])
 
   useEffect(() => {
     let cancelled = false
@@ -134,6 +153,10 @@ export default function App() {
             return
           }
         }
+        // Ревизия-базис (автообновление 26.12.2026): синк ДО запроса дерева —
+        // изменение, упавшее между синком и загрузкой, поймает следующий
+        // опрос (перезагрузка безвредна).
+        await syncRevision()
         const [settings, treeRes] = await Promise.all([
           loadSettings(),
           authFetch('/api/tree'),
@@ -231,6 +254,11 @@ export default function App() {
     // Без этого мутация во втором дереве перезапросила бы первое (дефолт бэка).
     const treeId = opts?.treeId ?? currentTreeIdRef.current
     const url = treeId ? `/api/tree?tree_id=${encodeURIComponent(treeId)}` : '/api/tree'
+    // Синк ревизии перед запросом данных (автообновление 26.12.2026): наша
+    // собственная запись не должна быть воспринята «внешней» на следующем
+    // опросе (иначе — лишний перерисовка графа); изменение, упавшее между
+    // синком и загрузкой, поймает следующий опрос.
+    await syncRevision()
     try {
       const res = await authFetch(url)
       // 401: authFetch стёр токен и поднял familytree:unauthorized (TokenGate);
@@ -316,6 +344,45 @@ export default function App() {
   // /api/trees, новые деревья сразу видны в переключателе.
   const [treesKey, setTreesKey] = useState(0)
   const handleDataImported = useCallback(() => setTreesKey((k) => k + 1), [])
+
+  // ---------- Автообновление при внешних изменениях (26.12.2026) ----------
+  // Опрос GET /api/revision каждые ~5 секунд + одноразовая проверка на
+  // window focus (фоновая вкладка троттлит таймеры — на фокусе проверяем
+  // сразу). Значение изменилось → перезагружаем дерево (reloadTree),
+  // заметки (notesRefreshKey → NotesScreen) и список деревьев (treesKey →
+  // TreeSwitcher). Только в состоянии 'ready' (на loading/unauthorized
+  // опрос не идёт); guard inFlight — фокус во время опроса не дублирует
+  // запрос. Own-mutations гасятся синком ревизии в reloadTree.
+  useEffect(() => {
+    if (state.status !== 'ready') return
+    let inFlight = false
+    const check = async () => {
+      if (inFlight) return
+      inFlight = true
+      try {
+        const next = await getRevision()
+        if (revisionChanged(revisionRef.current, next)) {
+          revisionRef.current = next
+          void reloadTree()
+          setNotesRefreshKey((k) => k + 1)
+          setTreesKey((k) => k + 1)
+        } else {
+          revisionRef.current = next
+        }
+      } catch {
+        // сетевая ошибка — пропускаем цикл; следующий опрос/focus повторит
+      } finally {
+        inFlight = false
+      }
+    }
+    const onFocus = () => void check()
+    const timer = window.setInterval(() => void check(), 5000)
+    window.addEventListener('focus', onFocus)
+    return () => {
+      window.clearInterval(timer)
+      window.removeEventListener('focus', onFocus)
+    }
+  }, [state.status, reloadTree])
 
   // Переключение дерева (макро-уровень): выбранная персона привязана к
   // предыдущему дереву — сбрасываем её и перезагружаем дерево.
@@ -462,7 +529,7 @@ export default function App() {
           />
         </div>
       ) : view === 'notes' ? (
-        <NotesScreen treeId={tree.tree_id ?? ''} />
+        <NotesScreen treeId={tree.tree_id ?? ''} refreshKey={notesRefreshKey} />
       ) : (
         <DataScreen tree={tree} onMutated={reloadTree} />
       )}

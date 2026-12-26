@@ -51,7 +51,16 @@ type LoadState =
   | { status: 'error'; message: string }
   | { status: 'ready' }
 
-export default function NotesScreen({ treeId }: { treeId: string }) {
+export default function NotesScreen({
+  treeId,
+  refreshKey = 0,
+}: {
+  treeId: string
+  /** Ключ автообновления (App, 26.12.2026): смена при той же treeId
+   * перечитывает заметки — но только чистый редактор (см. guard ниже;
+   * пропущенный refresh догоняется, когда редактор стал чистым — M2). */
+  refreshKey?: number
+}) {
   const { t } = useLang()
   const [load, setLoad] = useState<LoadState>({ status: 'loading' })
   // HTML-заметки и refs для save/debounce-логики: textRef — текущий HTML
@@ -72,6 +81,13 @@ export default function NotesScreen({ treeId }: { treeId: string }) {
   const [dirty, setDirty] = useState(false)
   const dirtyRef = useRef(false)
   const timerRef = useRef<number | null>(null)
+  // Догоняющий refresh (M2, ревью 26.12.2026): внешнее изменение при
+  // dirty-редакторе пропускается guard'ом загрузочного эффекта, но НЕ
+  // теряется — pendingRefreshRef хранит «пропущенный» refresh; когда
+  // редактор стал чистым (успешный save/debounce flush), эффект ниже
+  // bump'ает reloadTick — загрузочный эффект перечитывает заметки.
+  const pendingRefreshRef = useRef(false)
+  const [reloadTick, setReloadTick] = useState(0)
   // Панель форматирования: активные состояния кнопок + текущий блок (заголовок/цитата).
   const [activeCmds, setActiveCmds] = useState<Record<string, boolean>>({})
   const [blockTag, setBlockTag] = useState('')
@@ -128,6 +144,19 @@ export default function NotesScreen({ treeId }: { treeId: string }) {
   // toast; санитизация — защитный слой); (3) грузим заметки нового дерева.
   // cancelled — seq-guard.
   useEffect(() => {
+    // Автообновление по ревизии (refreshKey сменился, treeId тот же —
+    // 26.12.2026): НЕ затираем несохранённые локальные правки — перечитываем
+    // только чистый редактор. Пропущенный refresh НЕ теряем (M2, ревью
+    // 26.12.2026): pending-флаг — догоняем перечитывание, когда редактор
+    // станет чистым (reloadTick). Смена дерева (prev !== treeId) — обычная
+    // перезагрузка (flush несохранённого выполняется ниже).
+    if (prevTreeIdRef.current === treeId && dirtyRef.current) {
+      pendingRefreshRef.current = true
+      return
+    }
+    // Редактор чист (или смена дерева): догонять нечего — сбрасываем флаг
+    // (иначе pending старого дерева сработал бы на чужом дереве).
+    pendingRefreshRef.current = false
     clearTimer()
     const prev = prevTreeIdRef.current
     prevTreeIdRef.current = treeId
@@ -167,7 +196,18 @@ export default function NotesScreen({ treeId }: { treeId: string }) {
     return () => {
       cancelled = true
     }
-  }, [treeId, hasId, clearTimer])
+  }, [treeId, hasId, clearTimer, refreshKey, reloadTick])
+
+  // Догоняющий refresh (M2, ревью 26.12.2026): внешний refresh был пропущен
+  // guard'ом (dirty-редактор), но редактор стал чистым (успешный save /
+  // debounce flush) — bump reloadTick: загрузочный эффект перечитает
+  // заметки (здесь dirtyRef уже false — guard не сработает).
+  useEffect(() => {
+    if (!dirty && pendingRefreshRef.current) {
+      pendingRefreshRef.current = false
+      setReloadTick((tick) => tick + 1)
+    }
+  }, [dirty])
 
   // Размонтирование (уход с вида) — гасим отложенный debounce.
   useEffect(() => clearTimer, [clearTimer])

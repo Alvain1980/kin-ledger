@@ -5,6 +5,24 @@ All notable changes to **Kin Ledger** («Родовое») are documented in thi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Frontend auto-refresh on external changes** (26.12.2026): the UI no longer
+  needs a manual page reload to see data changed through REST or MCP by another
+  client. New endpoint `GET /api/revision` returns a monotonic integer signature
+  of ALL database writes — a counter incremented inside the same transaction as
+  the write (`db.bump_revision` in `get_db`; REST, MCP, seed and additive
+  backup import all covered; `db.get_revision` reads it). The React frontend
+  polls it (~every 5 s + a one-shot check on `window focus`): when the value
+  changes it reloads the tree, the notes (only a clean editor — unsaved local
+  text is kept; a refresh skipped while the editor is dirty is re-applied once
+  the editor becomes clean) and the tree list. MCP parity: `get_revision` tool (proxied by
+  the MCP supervisor). New frontend module `frontend-react/src/api/revision.ts`
+  (+ `tests/revision_test.mjs`, pure comparison logic); backend tests in
+  `tests/test_revision.py`. Version NOT bumped.
+
 ## [0.3.1] - 2026-12-25
 
 ### Added

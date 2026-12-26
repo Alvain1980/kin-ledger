@@ -212,6 +212,20 @@ def health() -> dict[str, Any]:
     return {"status": "ok", "people_count": n}
 
 
+@router.get("/api/revision")
+def revision() -> dict[str, Any]:
+    """Ревизия БД — монотонная сигнатура изменений (автообновление фронта).
+
+    Фронт опрашивает эндпоинт (~раз в 5 секунд + одноразово на window
+    focus): значение изменилось — перезагружает дерево и заметки. Значение
+    — целое число, счётчик ВСЕХ записей БД (REST, MCP, сид): см. докстринг
+    db.get_revision. Маршрут закрыт обычной auth-обёрткой (как все /api/*
+    кроме публичного /api/meta) — НЕ публичный.
+    """
+    with db.get_db() as conn:
+        return {"revision": db.get_revision(conn)}
+
+
 @router.get("/api/meta")
 def meta(request: Request) -> dict[str, Any]:
     """Публичные метаданные сервера (security-слой 21.12.2026).

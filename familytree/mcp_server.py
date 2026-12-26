@@ -41,6 +41,10 @@ add_person/update_person — DEPRECATED-шорткат (один legacy-блок
 Заметки дерева: get_tree_notes / set_tree_notes — текст заметок дерева
 (per-tree).
 
+Ревизия: get_revision — монотонная сигнатура изменений БД (счётчик всех
+записей; паритет REST GET /api/revision). Фронт по ней автообновляется
+при изменениях извне.
+
 tree_id (директива владельца 25.12.2026): tree-уровневые тулы
 (tree_overview, list_people, get_tree_structure, add_person,
 get_tree_notes, set_tree_notes) принимают необязательный tree_id.
@@ -759,6 +763,16 @@ def build_mcp() -> FastMCP:
             if not db.set_tree_notes(conn, tid, notes):
                 return _json({"error": f"tree not found: {tid}"})
             return _json({"tree_id": tid, "notes": notes})
+
+    @mcp.tool()
+    def get_revision() -> str:
+        """Монотонная сигнатура изменений БД: целое число — счётчик ВСЕХ
+        записей (REST, MCP, сид). Паритет REST GET /api/revision.
+        Фронт по значению автообновляется при изменениях извне
+        (опрос ~раз в 5 секунд). Возвращает {"revision": <int>}.
+        """
+        with db.get_db() as conn:
+            return _json({"revision": db.get_revision(conn)})
 
     @mcp.tool()
     def get_ui_settings() -> str:

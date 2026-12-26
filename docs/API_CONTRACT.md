@@ -66,6 +66,22 @@
 {"status": "ok", "people_count": 8}
 ```
 
+### `GET /api/revision`
+Дельта 26.12.2026 — автообновление фронта при внешних изменениях.
+```json
+{"revision": 12}
+```
+- Монотонная «сигнатура изменений» БД: ЦЕЛОЕ число — счётчик ВСЕХ записей
+  (REST, MCP, сид, additive-импорт бэкапа; инкремент в той же транзакции,
+  что и запись — `db.bump_revision`). 0, если записей не было. Формат
+  зафиксирован в докстринге `db.get_revision` (int; НЕ MAX(updated_at) —
+  таймстемпы секундные и немонотонны при удалении строк).
+- Маршрут закрыт bearer-токеном (НЕ публичный — публичный только
+  `GET /api/meta`; см. «Авторизация»).
+- Фронт опрашивает значение (~раз в 5 секунд + одноразово на `window focus`):
+  значение изменилось → перезагружает дерево, заметки и список деревьев.
+- Паритет MCP: тул `get_revision` (см. раздел «MCP»).
+
 ### `GET /api/tree`
 Query-параметр (опциональный): `tree_id` — id дерева, которое нужно отдать.
 Без `tree_id` → первое дерево (backward-compat).
@@ -349,7 +365,7 @@ families числятся явно — у них нет FK-каскада). 404,
 
 ## MCP
 MCP-сервер «familytree» (FastMCP, mcp SDK) смонтирован в этом же приложении на
-**`/mcp`** (streamable HTTP). Инструменты (25):
+**`/mcp`** (streamable HTTP). Инструменты (26):
 `tree_overview(tree_id?)`, `list_people(query?, tree_id?)`, `get_person(id_or_name)` (в карточке — поля
 `blocks`, `families`), `get_tree_structure(tree_id?)`,
 `add_person(name?, role?, years?, bio?, gender?, parent_ids?[], spouse_id?, last_name?, first_name?, middle_name?, name_note?, tree_id?)` — нужно хотя бы одно из name/last_name/first_name (иначе в ответе `{"error": …}`, человек не создаётся),
@@ -364,7 +380,10 @@ MCP-сервер «familytree» (FastMCP, mcp SDK) смонтирован в э�
 `get_tree_notes(tree_id?)`, `set_tree_notes(notes, tree_id?)`,
 `get_ui_settings()`, `update_ui_settings(patch_json)`,
 `add_bio_block(id_or_name, category, text, ord?)`, `update_bio_block(block_id, category?, text?, ord?)`,
-`delete_bio_block(block_id)`.
+`delete_bio_block(block_id)`,
+`get_revision()` — монотонная сигнатура изменений БД (целое число — счётчик
+всех записей; паритет REST `GET /api/revision`, дельта 26.12.2026); фронтовое
+автообновление.
 `type` связи: `"parent_child"` (a=родитель, b=ребёнок) или `"spouse"` (алиас
 `add_family`/`remove_family` без дат).
 `source` медиа/аватара — локальный путь (копируется в `data/media/<pid>/`) или URL.

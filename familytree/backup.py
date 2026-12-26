@@ -713,6 +713,11 @@ def _additive_copy(imported_db: Path, media_root: Optional[Path]) -> dict[str, i
                  new_rel, url, row.get("rotation"), row.get("created_at")),
             )
 
+        # Ревизия (автообновление фронта, 26.12.2026): импорт пишет своим
+        # соединением (dst) в обход get_db — поднимаем счётчик явно, чтобы
+        # фронт другого клиента увидел изменения (total_changes-хук get_db
+        # сюда не дотягивается).
+        db.bump_revision(dst)
         dst.commit()
         return {
             "trees": len(tree_map) + (1 if orphan_tree_id else 0),

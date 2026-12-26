@@ -326,6 +326,13 @@ export interface HealthResponse {
   people_count: number
 }
 
+/** Ответ GET /api/revision — ревизия БД (автообновление фронта при внешних
+ * изменениях, 26.12.2026): монотонный счётчик ВСЕХ записей (REST, MCP, сид).
+ * Фронт перезагружает дерево и заметки, когда значение меняется. */
+export interface RevisionResponse {
+  revision: number
+}
+
 /** Ответ GET /api/meta — публичные метаданные сервера (security-слой, 21.12.2026). */
 export interface ServerMeta {
   network_mode: boolean

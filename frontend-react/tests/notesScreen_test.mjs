@@ -77,7 +77,10 @@ t('S5 загрузка по treeId; переключение: flush старог
   assert.match(src, /getTreeNotes\(treeId\)/)
   // Несохранённый HTML при смене дерева уходит в СТАРОЕ дерево (санитизированный).
   assert.match(src, /putTreeNotes\(prev, sanitizeNotesHtml\(textRef\.current\)\)/)
-  assert.match(src, /\[treeId, hasId, clearTimer\]/)
+  // deps загрузочного эффекта: treeId/hasId/clearTimer + refreshKey (автообновление
+  // по ревизии, 26.12.2026 — смена refreshKey при той же treeId перечитывает заметки)
+  // + reloadTick (догоняющий pending-refresh, M2 ревью 26.12.2026).
+  assert.match(src, /\[treeId, hasId, clearTimer, refreshKey, reloadTick\]/)
 })
 
 t('S6 редактор — contenteditable div (не textarea), placeholder через data-placeholder', () => {
