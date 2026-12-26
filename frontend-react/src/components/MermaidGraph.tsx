@@ -47,6 +47,7 @@ import { moveActiveIdx, resultAt, searchPeople } from './graphSearch'
 import { shortestPathToNids, type ShortestPath } from './graphPath'
 import { showToast } from './Toasts'
 import { useLang } from '../i18n'
+import { displayYears } from '../yearsDisplay'
 
 /** Глобальный хук клика: mermaid (securityLevel 'loose') вызывает его из
  * click-директив (click P0 call __ftPerson("<uuid>")). */
@@ -534,7 +535,7 @@ export default function MermaidGraph({
         el.setAttribute('role', 'button')
         el.setAttribute(
           'aria-label',
-          person ? `${person.name}${person.years ? `, ${person.years}` : ''}` : uuid,
+          person ? `${person.name}${person.years ? `, ${displayYears(person.years)}` : ''}` : uuid,
         )
         el.addEventListener('keydown', (e: Event) => {
           const ke = e as KeyboardEvent
@@ -882,7 +883,7 @@ export default function MermaidGraph({
       if (!person) return
       if (el !== lastEl) {
         lastEl = el
-        tip.textContent = [person.name, person.years, person.role].filter(Boolean).join(' · ')
+        tip.textContent = [person.name, displayYears(person.years), person.role].filter(Boolean).join(' · ')
       }
       const r = wrap.getBoundingClientRect()
       const x = Math.max(0, Math.min(e.clientX - r.left + wrap.scrollLeft + 14, wrap.scrollLeft + r.width - 290))
@@ -1149,7 +1150,7 @@ export default function MermaidGraph({
                     }}
                   >
                     <span className="mermaid-search-name">{r.name}</span>
-                    {r.years ? <span className="mermaid-search-years">{r.years}</span> : null}
+                    {r.years ? <span className="mermaid-search-years">{displayYears(r.years)}</span> : null}
                   </button>
                 ))
               )}

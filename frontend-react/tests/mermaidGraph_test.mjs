@@ -33,6 +33,8 @@
 //  T15 familyKinOf: супруги и дети семьи по узлу U<i> (правило атрибуции
 //     18.12 — те же дети, что получают рёбра от узла семьи в buildMermaid);
 //     неизвестный/битый id → пусто; tree не мутируется.
+//  T16 death-only years («ум. …»): компактный «-1936» без скобок и † (LR «Имя -1936»,
+//     TD-строка «-1936»); голый «ум.» → только имя (A2).
 
 import assert from 'node:assert/strict'
 
@@ -441,6 +443,37 @@ t('T15 familyKinOf: супруги и дети семьи по узлу U<i>; н
   assert.deepEqual(familyKinOf(t14, ''), { spouses: [], children: [] })
   assert.equal(JSON.stringify(t14), snap14, 'фикстура не мутируется')
   assert.equal(JSON.stringify(tree), snap, 'tree не мутируется')
+})
+
+t('T16 death-only years («ум. …»): компактный «-1936» без скобок и †; голый «ум.» → только имя', () => {
+  // Решение владельца 27.12.2026: «ум. 1936» → «-1936» (дефис сам является меткой
+  // смерти: без скобок, без †). A2: голый «ум.» (после префикса пусто) → fall-through
+  // в nums-путь — годы пусты → метка только с именем.
+  const t16 = {
+    family_name: 'x', tree_id: 't16',
+    people: [
+      person('a', 'Иванов Иван', 'ум. 1936'),
+      person('b', 'Соколова Мария', 'ум. 2026 (осень)'),
+      person('c', 'Пётр', 'ум. ок. 1929'),
+      person('d', 'Анна', 'ум.'),
+    ],
+    isolated: [], parent_child: [], families: [],
+    stats: { people_count: 4, generations: 1 },
+  }
+  // TD (дефолт): годова часть — последняя строка «-1936» (Фамилия / Имя / -1936);
+  // имя из одного токена — всё имя одной строкой (splitName: surname='' → given).
+  const l = buildMermaid(t16).text.split('\n')
+  assert.ok(l.includes('P0["Иванов<br/>Иван<br/>-1936"]'), 'TD: «-1936» последней строкой')
+  assert.ok(l.includes('P1["Соколова<br/>Мария<br/>-2026 (осень)"]'), 'TD: текст после года сохранён')
+  assert.ok(l.includes('P2["Пётр<br/>-ок. 1929"]'), 'TD: «-ок. 1929»')
+  assert.ok(l.includes('P3["Анна"]'), 'TD: голый «ум.» → только имя (A2)')
+  assert.ok(!l.some((x) => x.startsWith('P') && x.includes('†')), 'в death-only метках нет †')
+  // LR: одна строка «Имя -1936».
+  const lr = buildMermaid(t16, 'LR').text.split('\n')
+  assert.ok(lr.includes('P0["Иванов Иван -1936"]'), 'LR: «Иванов Иван -1936»')
+  assert.ok(lr.includes('P1["Соколова Мария -2026 (осень)"]'), 'LR: текст после года')
+  assert.ok(lr.includes('P2["Пётр -ок. 1929"]'), 'LR: «Пётр -ок. 1929»')
+  assert.ok(lr.includes('P3["Анна"]'), 'LR: голый «ум.» → только имя (A2)')
 })
 
 console.log(`mermaidGraph_test: ${passed}/${passed + failed} PASS`)

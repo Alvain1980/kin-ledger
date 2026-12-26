@@ -26,6 +26,7 @@ import { createPerson } from '../api/people'
 import PersonFeed from '../components/PersonFeed'
 import { errMessage, showToast } from '../components/Toasts'
 import { useLang } from '../i18n'
+import { displayYears } from '../yearsDisplay'
 import { filterPeopleByQuery } from './personFilter'
 
 interface DataScreenProps {
@@ -261,7 +262,7 @@ export default function DataScreen({ tree, onMutated }: DataScreenProps) {
                     <span className="person-row-text">
                       <span className="person-row-name">{p.name || t('data.untitled')}</span>
                       <span className="person-row-meta">
-                        {[p.role, p.years].filter(Boolean).join(' · ')}
+                        {[p.role, displayYears(p.years)].filter(Boolean).join(' · ')}
                       </span>
                     </span>
                   </button>

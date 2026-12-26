@@ -9,6 +9,9 @@
 //   разделителя в Person.years); ДВЕ группы годов = умерший → «†» после
 //   имени (работает в печати и SVG-экспорте, не только на экране); одна
 //   группа → «Имя (1920)»; без годов → просто «Имя»;
+//   death-only («ум. …», решение владельца 27.12.2026 «везде, где отображение») —
+//   годова часть компактно: «-<дата>» без скобок и «†» (LR: «Имя -1936»;
+//   TD — строка «-1936» вместо «(1936)»);
 //   В TD-направлении метка многострочная (поуже плашка — решение
 //   17.12.2026): Фамилия / Имя Отчество † / (дополнение, напр. «урожд. …»)
 //   / (годы) — каждый элемент на своей строке; в LR — одна строка;
@@ -43,6 +46,7 @@
 // Map/Set; tree не мутируется.
 
 import type { Family, TreeResponse } from './api/types'
+import { displayYears, isDeathOnly } from './yearsDisplay.ts'
 
 /** Узел семьи (брачный союз): id узла + uuid супругов (пара нормализована a<b). */
 export interface MermaidUnion {
@@ -131,8 +135,28 @@ function splitName(name: string): { surname: string; given: string; paren: strin
  * Метка узла-человека. LR: «Имя † (годы)» одной строкой. TD (multiline):
  * Фамилия / Имя Отчество † / (дополнение) / (годы) — каждый элемент на
  * своей строке, плашка поуже (решение по UI).
+ * Death-only years («ум. …»): годова часть — «-<дата>» без скобок и «†».
  */
 function personLabel(name: string, years: string, multiline = false): string {
+  // Решение владельца 27.12.2026 («везде, где отображение»): death-only years
+  // («ум. 1936») — компактный вид «-<дата>» БЕЗ скобок и без «†»: дефис сам
+  // является меткой смерти. Иначе одна 4-значная группа годов давала бы
+  // «Имя (1936)» — год смерти выглядел бы годом рождения. Предикат и формат
+  // — из yearsDisplay (единый источник истины с остальными экранами).
+  if (isDeathOnly(years)) {
+    const compact = escapeLabel(displayYears(years))
+    // A2: компактный вид не превратился в дефисный («ум.» без даты) — ниже nums-путь.
+    if (compact.startsWith('-')) {
+      if (!multiline) return `${escapeLabel(name)} ${compact}`
+      const { surname, given, paren } = splitName(name)
+      const lines: string[] = []
+      if (surname) lines.push(escapeLabel(surname))
+      lines.push(escapeLabel(given))
+      if (paren) lines.push(escapeLabel(paren))
+      lines.push(compact)
+      return lines.join('<br/>')
+    }
+  }
   const nums = yearNums(years)
   const dead = nums.length >= 2 ? DEATH_MARK : ''
   const y = formatYears(years)

@@ -117,6 +117,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Компактный вид years для death-only записей** (27.12.2026): у людей,
+  у которых в `years` только дата смерти, префикс «ум.» на всех поверхностях
+  отображения заменяется ведущим дефисом: «ум. 1936» → «-1936»,
+  «ум. 2026 (осень)» → «-2026 (осень)». Покрыты: метка mermaid-узла (LR
+  «Имя -1936», TD-строка «-1936», без скобок и «†» — раньше одна 4-значная
+  группа годов давала «Имя (1936)» и год смерти выглядел годом рождения),
+  aria-label и тултип узлов, результаты поиска, список DataScreen, шапка
+  PersonFeed, view-режим PersonDrawer. Чистый модуль
+  `frontend-react/src/yearsDisplay.ts` (`displayYears` + предикат
+  `isDeathOnly` — единый источник истины) и `tests/yearsDisplay_test.mjs`
+  (17 кейсов); поля редактирования и БД хранят исходную строку «ум. …».
+  Диапазоны («1949 — 29.03.2005») и birth-only («род. 1939») не меняются.
+  Version NOT bumped.
 - **Single right-hand panel: person card and union card are mutually
   exclusive** (26.12.2026): clicking a union node in the graph now closes the
   person drawer, and clicking a person node closes the union card (the spouse

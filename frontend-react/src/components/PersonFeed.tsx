@@ -48,6 +48,7 @@ import {
 } from './drawerState'
 import { errMessage, showToast } from './Toasts'
 import { useLang, kindTitle } from '../i18n'
+import { displayYears } from '../yearsDisplay'
 import { ViewerImageStage } from './ViewerImageStage'
 import BioBlocks from './BioBlocks'
 import ConfirmDialog from './ConfirmDialog'
@@ -974,7 +975,7 @@ export default function PersonFeed({
             {(fields.role || fields.years) && (
               <div className="feed-subtitle">
                 {fields.role && <span>{fields.role}</span>}
-                {fields.years && <span>{fields.years}</span>}
+                {fields.years && <span>{displayYears(fields.years)}</span>}
               </div>
             )}
             {/* Фича «копировать id»: person_id в шапке карточки — под именем

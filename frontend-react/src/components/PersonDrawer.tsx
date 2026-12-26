@@ -51,6 +51,7 @@ import {
 } from './drawerState'
 import { errMessage, showToast } from './Toasts'
 import { useLang, kindTitle } from '../i18n'
+import { displayYears } from '../yearsDisplay'
 import { ViewerImageStage } from './ViewerImageStage'
 
 const SVG_PROPS = {
@@ -1403,7 +1404,7 @@ export default function PersonDrawer({
               </div>
               <div className="view-info-row">
                 <span className="view-info-label">{t('drawer.years')}</span>
-                <span className="view-info-value">{(fields.years || '').trim() || '—'}</span>
+                <span className="view-info-value">{displayYears(fields.years || '') || '—'}</span>
               </div>
             </div>
           )}
