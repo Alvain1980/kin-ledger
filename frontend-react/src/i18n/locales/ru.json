@@ -9,8 +9,11 @@
   "common.photo": "Фото",
   "common.untitled": "без имени",
   "common.countPeople": "{n} чел.",
+  "common.copy": "Копировать",
+  "common.copied": "Скопировано",
 
   "app.loading": "Загрузка семьи…",
+  "app.refreshed": "Интерфейс обновлён",
   "app.backendDown": "Бэкенд недоступен",
   "app.backendHint1": "Запустите бэкенд на :8770 (",
   "app.backendHint2": "из",
@@ -235,6 +238,9 @@
   "drawer.marriageDatePh": "YYYY или YYYY-MM-DD",
   "drawer.endDate": "Дата окончания",
   "drawer.endDatePh": "Развод/смерть или пусто",
+  "drawer.marriageOrderFor": "Номер брака: {name}",
+  "drawer.marriageOrderPh": "1, 2, … (пусто — без изменений)",
+  "drawer.marriageOrderInvalid": "Номер брака — целое число ≥ 1",
   "drawer.endReason": "Причина окончания",
   "drawer.endReasonPeriod": "Период открыт",
   "drawer.endReasonDivorce": "Развод",
@@ -337,5 +343,9 @@
   "graph.vertical": "↕ вертикально",
   "graph.rendering": "Рендер графа…",
   "graph.scaleHint": "Граф мелкий — воспользуйтесь поиском: прыжок увеличит масштаб до 75%",
-  "graph.hideHint": "Скрыть подсказку"
+  "graph.hideHint": "Скрыть подсказку",
+  "unionCard.title": "Союз",
+  "unionCard.resize": "Изменить ширину карточки союза",
+  "unionCard.addChild": "+ Ребёнок",
+  "unionCard.childAdded": "Ребёнок добавлен — заполните его ленту"
 }

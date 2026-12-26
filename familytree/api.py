@@ -200,7 +200,21 @@ def _family_dto(row: dict[str, Any]) -> dict[str, Any]:
         "end_date": row.get("end_date") or "",
         "end_reason": row.get("end_reason") or "",
         "note": row.get("note") or "",
+        "marriage_order_a": row.get("marriage_order_a"),
+        "marriage_order_b": row.get("marriage_order_b"),
     }
+
+
+def _family_marriage_order_error(order: Optional[int], field: str) -> Optional[str]:
+    """Проверка персонного номера брака (marriage_order_a/_b): None — не задан
+    (NULL = «неизвестен»); явное значение — порядковый номер брака, целое >= 1
+    (0 и отрицательные не валидны как ordinal). field — имя поля для
+    сообщения («marriage_order_a» или «marriage_order_b»)."""
+    if order is None:
+        return None
+    if order < 1:
+        return f"{field} must be >= 1 (null means unknown), got: {order}"
+    return None
 
 
 # ------------------------------------------------------------ endpoints
@@ -403,7 +417,10 @@ def get_tree(tree_id: Optional[str] = None) -> dict[str, Any]:
         "isolated": payload_isolated,
         "parent_child": parent_child,
         "families": families,
-        "stats": {"people_count": len(people), "generations": generations},
+        # people_count включает isolated (решение владельца 26.12.2026):
+        # человек без рёбер всё равно человек дерева — его видят в ленте
+        # «Данные», и шапка «N чел.» не должна его скрывать.
+        "stats": {"people_count": len(people) + len(isolated), "generations": generations},
     }
 
 
@@ -645,6 +662,12 @@ def create_family(person_id: str, body: FamilyCreate) -> dict[str, Any]:
                 f"cross-tree link not allowed: spouse tree "
                 f"{spouse.get('tree_id')} != person tree {person.get('tree_id')}",
             )
+        err = _family_marriage_order_error(body.marriage_order_a, "marriage_order_a")
+        if err:
+            raise ApiError(400, err)
+        err = _family_marriage_order_error(body.marriage_order_b, "marriage_order_b")
+        if err:
+            raise ApiError(400, err)
         row = db.add_family(
             conn,
             person_id,
@@ -653,14 +676,26 @@ def create_family(person_id: str, body: FamilyCreate) -> dict[str, Any]:
             end_date=body.end_date,
             end_reason=body.end_reason,
             note=body.note,
+            marriage_order_a=body.marriage_order_a,
+            marriage_order_b=body.marriage_order_b,
         )
     return _family_dto(row)
 
 
 @router.patch("/api/families/{family_id}", response_model=FamilyPair)
 def update_family(family_id: str, body: FamilyUpdate) -> dict[str, Any]:
-    """Частично обновить семью (даты/причина/note); None-поля не трогаем."""
+    """Частично обновить семью (даты/причина/note/персонные номера); None-поля не трогаем.
+
+    marriage_order_a/marriage_order_b: явное значение — целое >= 1 (иначе 400,
+    сообщение упоминает конкретное поле); явный null тоже не трогает поле
+    (None — семантика PATCH; сброс в «неизвестен» не поддерживается). Поля
+    независимы: null у одного не влияет на другой.
+    """
     fields = body.model_dump(exclude_unset=True)
+    for field in ("marriage_order_a", "marriage_order_b"):
+        err = _family_marriage_order_error(getattr(body, field), field)
+        if err:
+            raise ApiError(400, err)
     with db.get_db() as conn:
         if db.get_family(conn, family_id) is None:
             raise ApiError(404, f"family not found: {family_id}")

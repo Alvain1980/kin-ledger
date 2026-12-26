@@ -24,6 +24,12 @@
 //  T9 parentChangeAction — add/remove/replace/null (контракт диффа select'а).
 //  T11 isInlinePdf — инлайн-просмотр PDF в <iframe>: только локальный /media/… .pdf;
 //     внешние http(s)/протокольно-относительные URL, не-PDF и пустые значения → false.
+//  T12 хелперы союзов (дельта 26.12.2026 — общие для PersonDrawer «Союзы и
+//     браки» и боковой карточки UnionCard): unionDraftFrom/orderToStr — числа
+//     в строки черновика (null/undefined → ''); parseMarriageOrder — '' = «без
+//     изменений», «целое ≥ 1» валидно, иначе invalid; orderDirty/unionDirty —
+//     dirty-логика (независимость полей a/b, '' не dirty); END_REASONS — четыре
+//     опции причины окончания.
 
 import assert from 'node:assert/strict'
 
@@ -31,16 +37,22 @@ import {
   SAVE_DEBOUNCE_MS,
   collectDiff,
   currentParentId,
+  END_REASONS,
   findSpouseId,
   joinNameFields,
   normalizeGender,
+  orderDirty,
+  orderToStr,
   parentCandidates,
   parentChangeAction,
   parentOptions,
+  parseMarriageOrder,
   photoFilter,
   relativePayloads,
   spouseCandidates,
   trimFields,
+  unionDraftFrom,
+  unionDirty,
 } from '../src/components/drawerState.ts'
 import { isInlinePdf } from '../src/api/media.ts'
 
@@ -570,6 +582,85 @@ check('T11c не-PDF и пустые значения → false', () => {
   assert.equal(isInlinePdf(null), false)
   assert.equal(isInlinePdf(undefined), false)
   assert.equal(isInlinePdf(''), false)
+})
+
+// ---------- T12: хелперы союзов (дельта 26.12.2026) ----------
+
+const FAMILY_U = {
+  id: 'fam-1',
+  a: 'p1',
+  b: 'p2',
+  marriage_date: '1950',
+  end_date: '',
+  end_reason: '',
+  note: '',
+  marriage_order_a: 1,
+  marriage_order_b: 2,
+}
+
+check('T12a unionDraftFrom — черновик из значений семьи (числа → строки; null → \'\')', () => {
+  const d = unionDraftFrom(FAMILY_U)
+  assert.equal(d.marriage_date, '1950')
+  assert.equal(d.marriage_order_a, '1')
+  assert.equal(d.marriage_order_b, '2')
+  const d2 = unionDraftFrom({ ...FAMILY_U, marriage_order_a: null, marriage_order_b: undefined })
+  assert.equal(d2.marriage_order_a, '')
+  assert.equal(d2.marriage_order_b, '')
+})
+
+check('T12b parseMarriageOrder — \'\' = «без изменений» (value null, invalid false)', () => {
+  assert.deepEqual(parseMarriageOrder(''), { value: null, invalid: false })
+  assert.deepEqual(parseMarriageOrder('   '), { value: null, invalid: false })
+})
+
+check('T12c parseMarriageOrder — целое ≥ 1 валидно (trim, ведущий ноль)', () => {
+  assert.deepEqual(parseMarriageOrder('1'), { value: 1, invalid: false })
+  assert.deepEqual(parseMarriageOrder(' 3 '), { value: 3, invalid: false })
+  assert.deepEqual(parseMarriageOrder('07'), { value: 7, invalid: false })
+})
+
+check('T12d parseMarriageOrder — 0, отрицательное, дробное, мусор → invalid', () => {
+  assert.equal(parseMarriageOrder('0').invalid, true)
+  assert.equal(parseMarriageOrder('-2').invalid, true)
+  assert.equal(parseMarriageOrder('2.5').invalid, true)
+  assert.equal(parseMarriageOrder('abc').invalid, true)
+  assert.equal(parseMarriageOrder('0').value, null)
+})
+
+check('T12e orderDirty — независимая проверка a/b; \'\' = «без изменений»', () => {
+  const d0 = unionDraftFrom(FAMILY_U)
+  assert.equal(orderDirty(d0, FAMILY_U), false)
+  assert.equal(orderDirty({ ...d0, marriage_order_a: '2' }, FAMILY_U), true) // 1 → 2
+  assert.equal(orderDirty({ ...d0, marriage_order_b: '' }, FAMILY_U), false) // '' = без изменений
+  assert.equal(orderDirty({ ...d0, marriage_order_a: '' }, FAMILY_U), false)
+  // Неизвестный порядок (null → '') + черновик '1' — изменение (номер задан)
+  const fNull = { ...FAMILY_U, marriage_order_a: null }
+  assert.equal(orderDirty(unionDraftFrom(fNull), fNull), false)
+  assert.equal(orderDirty({ ...unionDraftFrom(fNull), marriage_order_a: '1' }, fNull), true)
+})
+
+check('T12f unionDirty — любое поле отличается; равный черновик → false', () => {
+  const d0 = unionDraftFrom(FAMILY_U)
+  assert.equal(unionDirty(d0, FAMILY_U), false)
+  assert.equal(unionDirty({ ...d0, marriage_date: '1951' }, FAMILY_U), true)
+  assert.equal(unionDirty({ ...d0, end_date: '1960' }, FAMILY_U), true)
+  assert.equal(unionDirty({ ...d0, end_reason: 'divorce' }, FAMILY_U), true)
+  assert.equal(unionDirty({ ...d0, note: 'x' }, FAMILY_U), true)
+  assert.equal(unionDirty({ ...d0, marriage_order_a: '5' }, FAMILY_U), true)
+  assert.equal(unionDirty({ ...d0, marriage_order_b: '5' }, FAMILY_U), true)
+  // Сброс номера в '' — не dirty (PATCH None-поля не трогает)
+  assert.equal(unionDirty({ ...d0, marriage_order_a: '' }, FAMILY_U), false)
+})
+
+check('T12g END_REASONS — четыре опции, значения в контракте Family', () => {
+  assert.deepEqual(END_REASONS.map((r) => r.value), ['', 'divorce', 'death', 'other'])
+  assert.equal(END_REASONS.every((r) => typeof r.labelKey === 'string' && r.labelKey.length > 0), true)
+})
+
+check('T12h orderToStr — null/undefined → \'\', число → строка', () => {
+  assert.equal(orderToStr(null), '')
+  assert.equal(orderToStr(undefined), '')
+  assert.equal(orderToStr(3), '3')
 })
 
 // ---------- итог ----------

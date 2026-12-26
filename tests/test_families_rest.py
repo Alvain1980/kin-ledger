@@ -157,3 +157,89 @@ def test_family_appears_in_tree_and_person(rest_env):
                for f in person["families"])
     # Семья видна и в дереве.
     assert len(tree["families"]) >= 1
+
+
+def test_create_family_marriage_orders_roundtrip(rest_env):
+    client, ids = rest_env
+    # Без персонных номеров — обе NULL («неизвестны»).
+    r0 = client.post(f"/api/people/{ids['a']}/families", json={"person_b": ids["b"]})
+    assert r0.status_code == 200
+    assert r0.json()["marriage_order_a"] is None
+    assert r0.json()["marriage_order_b"] is None
+    # POST с РАЗНЫМИ персонными номерами (требование владельца 26.12: у одного
+    # супруга 1-й брак, у другого 3-й) — round-trip через DTO (ответ POST,
+    # карточка, дерево).
+    r1 = client.post(f"/api/people/{ids['a']}/families", json={
+        "person_b": ids["c"], "marriage_order_a": 2, "marriage_order_b": 5})
+    assert r1.status_code == 200, r1.text
+    fid = r1.json()["id"]
+
+    def expect_orders(fam):
+        # Пара нормализована (person_a < person_b): номера привязаны к слотам
+        # a/b — сверяем с сортировкой id.
+        pa, pb = sorted((ids["a"], ids["c"]))
+        assert fam["a"] == pa and fam["b"] == pb
+        assert fam["marriage_order_a"] == 2
+        assert fam["marriage_order_b"] == 5
+
+    expect_orders(r1.json())
+    person = client.get(f"/api/people/{ids['a']}").json()
+    expect_orders(next(f for f in person["families"] if f["id"] == fid))
+    tree = client.get("/api/tree").json()
+    expect_orders(next(f for f in tree["families"] if f["id"] == fid))
+
+
+def test_patch_family_marriage_orders_unset_null_untouched(rest_env):
+    client, ids = rest_env
+    fid = client.post(f"/api/people/{ids['a']}/families", json={
+        "person_b": ids["b"],
+        "marriage_order_a": 1, "marriage_order_b": 2}).json()["id"]
+    # PATCH без номеров — оба поля не трогаем.
+    r1 = client.patch(f"/api/families/{fid}", json={"note": "x"})
+    assert r1.status_code == 200
+    assert r1.json()["marriage_order_a"] == 1
+    assert r1.json()["marriage_order_b"] == 2
+    # Явный null у ОДНОГО поля — само поле не трогаем и другое не затрагиваем
+    # (поля независимы; None — семантика PATCH).
+    r2 = client.patch(f"/api/families/{fid}", json={"marriage_order_a": None})
+    assert r2.status_code == 200
+    assert r2.json()["marriage_order_a"] == 1
+    assert r2.json()["marriage_order_b"] == 2
+    r3 = client.patch(f"/api/families/{fid}", json={"marriage_order_b": None})
+    assert r3.status_code == 200
+    assert r3.json()["marriage_order_a"] == 1
+    assert r3.json()["marriage_order_b"] == 2
+    # Явное значение одного поля — другое не трогаем (независимость).
+    r4 = client.patch(f"/api/families/{fid}", json={"marriage_order_b": 7})
+    assert r4.status_code == 200
+    assert r4.json()["marriage_order_a"] == 1
+    assert r4.json()["marriage_order_b"] == 7
+
+
+def test_family_marriage_orders_invalid_400(rest_env):
+    client, ids = rest_env
+    # POST: 0 и -1 не валидны как ordinal — 400 для КАЖДОГО поля; сообщение
+    # упоминает конкретное поле; семья не создаётся.
+    for field, bad in (("marriage_order_a", 0), ("marriage_order_a", -1),
+                       ("marriage_order_b", 0), ("marriage_order_b", -1)):
+        r = client.post(f"/api/people/{ids['a']}/families",
+                        json={"person_b": ids["b"], field: bad})
+        assert r.status_code == 400
+        assert field in r.json()["error"], r.json()
+    tree = client.get("/api/tree").json()
+    assert not any({f["a"], f["b"]} == {ids["a"], ids["b"]}
+                   for f in tree["families"])
+    # PATCH: 0 и -1 — 400 для каждого поля, сохранённые значения не меняются.
+    fid = client.post(f"/api/people/{ids['a']}/families", json={
+        "person_b": ids["b"],
+        "marriage_order_a": 3, "marriage_order_b": 4}).json()["id"]
+    for field, bad in (("marriage_order_a", 0), ("marriage_order_a", -1),
+                       ("marriage_order_b", 0), ("marriage_order_b", -1)):
+        r = client.patch(f"/api/families/{fid}", json={field: bad})
+        assert r.status_code == 400
+        assert field in r.json()["error"], r.json()
+    fam = next(f for f in client.get("/api/tree").json()["families"]
+               if f["id"] == fid)
+    assert fam["marriage_order_a"] == 3
+    assert fam["marriage_order_b"] == 4
+

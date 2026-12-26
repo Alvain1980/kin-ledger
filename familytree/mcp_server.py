@@ -69,6 +69,8 @@ def _family_dto(row: dict[str, Any]) -> dict[str, Any]:
         "end_date": row.get("end_date") or "",
         "end_reason": row.get("end_reason") or "",
         "note": row.get("note") or "",
+        "marriage_order_a": row.get("marriage_order_a"),
+        "marriage_order_b": row.get("marriage_order_b"),
     }
 
 
@@ -524,6 +526,8 @@ def build_mcp() -> FastMCP:
         end_date: str = "",
         end_reason: str = "",
         note: str = "",
+        marriage_order_a: Optional[int] = None,
+        marriage_order_b: Optional[int] = None,
     ) -> str:
         """Создать семью (брачный союз) с периодом брака.
 
@@ -531,9 +535,20 @@ def build_mcp() -> FastMCP:
         текст): marriage_date — заключение брака; end_date — развод или
         смерть одного из супругов; end_reason — ''|'divorce'|'death'|'other'
         ('' — период открыт). note — пометка (напр. «предварительно»).
+        marriage_order_a/marriage_order_b — ПЕРСОННЫЕ порядковые номера брака
+        (целое >= 1; None — не задан; 0 и отрицательные — ошибка): номер
+        задаётся для КАЖДОГО человека связи раздельно — у супругов он может
+        различаться (для одного 1-й брак, для другого 3-й). Номера привязаны
+        к нормализованной паре (a < b в ответе).
         Идемпотентно по паре: семья уже есть — она возвращается как есть.
         """
         err = _family_end_reason_error(end_reason)
+        if err:
+            return _json({"error": err})
+        err = _family_marriage_order_error(marriage_order_a, "marriage_order_a")
+        if err:
+            return _json({"error": err})
+        err = _family_marriage_order_error(marriage_order_b, "marriage_order_b")
         if err:
             return _json({"error": err})
         with db.get_db() as conn:
@@ -547,6 +562,8 @@ def build_mcp() -> FastMCP:
                 conn, pa["id"], pb["id"],
                 marriage_date=marriage_date, end_date=end_date,
                 end_reason=end_reason, note=note,
+                marriage_order_a=marriage_order_a,
+                marriage_order_b=marriage_order_b,
             )
         return _json({"family": _family_dto(row)})
 
@@ -557,14 +574,25 @@ def build_mcp() -> FastMCP:
         end_date: Optional[str] = None,
         end_reason: Optional[str] = None,
         note: Optional[str] = None,
+        marriage_order_a: Optional[int] = None,
+        marriage_order_b: Optional[int] = None,
     ) -> str:
         """Частично обновить семью (None-поля не трогаем).
 
         Семантика причин: end_reason='divorce' → end_date = дата развода;
         'death' → end_date = дата смерти одного из супругов; 'other' —
         произвольная причина; '' — период открыт. Даты — строки как есть.
+        marriage_order_a/marriage_order_b — ПЕРСОННЫЕ порядковые номера
+        брака (целое >= 1 при явной передаче; None — не трогаем): номера
+        для person_a/person_b раздельны и независимы.
         """
         err = _family_end_reason_error(end_reason)
+        if err:
+            return _json({"error": err})
+        err = _family_marriage_order_error(marriage_order_a, "marriage_order_a")
+        if err:
+            return _json({"error": err})
+        err = _family_marriage_order_error(marriage_order_b, "marriage_order_b")
         if err:
             return _json({"error": err})
         with db.get_db() as conn:
@@ -574,6 +602,8 @@ def build_mcp() -> FastMCP:
                 conn, family_id,
                 marriage_date=marriage_date, end_date=end_date,
                 end_reason=end_reason, note=note,
+                marriage_order_a=marriage_order_a,
+                marriage_order_b=marriage_order_b,
             )
         if row is None:
             return _json({"error": f"family not found: {family_id}"})
@@ -835,6 +865,17 @@ def _family_end_reason_error(end_reason: Optional[str]) -> Optional[str]:
         return None
     if end_reason not in {"", "divorce", "death", "other"}:
         return f"end_reason must be '', 'divorce', 'death' or 'other', got: {end_reason}"
+    return None
+
+
+def _family_marriage_order_error(order: Optional[int], field: str) -> Optional[str]:
+    """Проверка персонного номера брака (marriage_order_a/_b): None — не задан
+    (NULL = «неизвестен»); явное значение — порядковый номер брака, целое >= 1.
+    field — имя поля для сообщения («marriage_order_a» или «marriage_order_b»)."""
+    if order is None:
+        return None
+    if order < 1:
+        return f"{field} must be >= 1 (null means unknown), got: {order}"
     return None
 
 

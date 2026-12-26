@@ -51,6 +51,7 @@ import { useLang, kindTitle } from '../i18n'
 import { ViewerImageStage } from './ViewerImageStage'
 import BioBlocks from './BioBlocks'
 import ConfirmDialog from './ConfirmDialog'
+import PersonIdBadge from './PersonIdBadge'
 
 const SVG_PROPS = {
   fill: 'none',
@@ -976,6 +977,9 @@ export default function PersonFeed({
                 {fields.years && <span>{fields.years}</span>}
               </div>
             )}
+            {/* Фича «копировать id»: person_id в шапке карточки — под именем
+                и ролью/годами; вёрстка шапки (sticky flex) не ломается. */}
+            <PersonIdBadge personId={person.id} />
           </div>
         </div>
         {editing ? (

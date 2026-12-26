@@ -9,8 +9,11 @@
   "common.photo": "Photo",
   "common.untitled": "untitled",
   "common.countPeople": "{n} people",
+  "common.copy": "Copy",
+  "common.copied": "Copied",
 
   "app.loading": "Loading the family…",
+  "app.refreshed": "Interface refreshed",
   "app.backendDown": "Backend unavailable",
   "app.backendHint1": "Start the backend on :8770 (",
   "app.backendHint2": "from",
@@ -235,6 +238,9 @@
   "drawer.marriageDatePh": "YYYY or YYYY-MM-DD",
   "drawer.endDate": "End date",
   "drawer.endDatePh": "Divorce/death or empty",
+  "drawer.marriageOrderFor": "Marriage number: {name}",
+  "drawer.marriageOrderPh": "1, 2, … (empty — unchanged)",
+  "drawer.marriageOrderInvalid": "Marriage number must be an integer ≥ 1",
   "drawer.endReason": "Reason for ending",
   "drawer.endReasonPeriod": "Open period",
   "drawer.endReasonDivorce": "Divorce",
@@ -337,5 +343,9 @@
   "graph.vertical": "↕ vertical",
   "graph.rendering": "Rendering graph…",
   "graph.scaleHint": "The graph is tiny — use search: a jump will zoom to 75%",
-  "graph.hideHint": "Hide hint"
+  "graph.hideHint": "Hide hint",
+  "unionCard.title": "Union",
+  "unionCard.resize": "Resize union card width",
+  "unionCard.addChild": "+ Child",
+  "unionCard.childAdded": "Child added — fill in their feed"
 }

@@ -611,7 +611,11 @@ def _additive_copy(imported_db: Path, media_root: Optional[Path]) -> dict[str, i
             elif orphan_tree_id:
                 tree_id = orphan_tree_id
             bio = person.get("bio")
-            if isinstance(bio, str) and bio.strip() and person["id"] not in block_people:
+            # Источник с урезанной/legacy-схемой может принести NULL в bio:
+            # колонка цели NOT NULL с 26.12.2026 — нормализуем в ''.
+            if not isinstance(bio, str):
+                bio = ""
+            if bio.strip() and person["id"] not in block_people:
                 # паритет миграции _migrate_bio_blocks: текст живёт в блоках
                 pending_bio.append((pid, bio))
                 bio = ""

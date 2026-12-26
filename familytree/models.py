@@ -196,6 +196,11 @@ class FamilyPair(BaseModel):
     Семантика причин окончания: end_reason='divorce' → end_date = дата
     развода; 'death' → end_date = дата смерти одного из супругов; 'other' →
     произвольная причина; '' → период открыт (даты — строки как есть).
+
+    marriage_order_a/marriage_order_b — ПЕРСОННЫЕ порядковые номера брака
+    (целое >= 1; None — неизвестен): номер для person_a и person_b задаются
+    РАЗДЕЛЬНО — у супругов он может различаться (требование владельца
+    26.12.2026: для одного 1-й брак, для другого 3-й).
     """
 
     id: str
@@ -205,6 +210,8 @@ class FamilyPair(BaseModel):
     end_date: str = ""
     end_reason: FamilyEndReasonValue = ""
     note: str = ""
+    marriage_order_a: Optional[int] = None  # номер брака для person_a; None — неизвестен
+    marriage_order_b: Optional[int] = None  # номер брака для person_b; None — неизвестен
 
 
 class FamilyCreate(BaseModel):
@@ -215,6 +222,8 @@ class FamilyCreate(BaseModel):
     end_date: str = ""
     end_reason: FamilyEndReasonValue = ""
     note: str = ""
+    marriage_order_a: Optional[int] = None  # персонный номер для person_a; None — не задан (NULL)
+    marriage_order_b: Optional[int] = None  # персонный номер для person_b; None — не задан (NULL)
 
 
 class FamilyUpdate(BaseModel):
@@ -225,6 +234,8 @@ class FamilyUpdate(BaseModel):
     end_date: Optional[str] = None
     end_reason: Optional[FamilyEndReasonValue] = None
     note: Optional[str] = None
+    marriage_order_a: Optional[int] = None  # None — не трогаем (семантика PATCH)
+    marriage_order_b: Optional[int] = None  # None — не трогаем (семантика PATCH)
 
 
 class Tree(BaseModel):

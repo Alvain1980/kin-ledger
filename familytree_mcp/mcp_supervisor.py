@@ -4,7 +4,23 @@
   lifecycle  — запуск/остановка/статус бэкенда (прямые HTTP-вызовы к :8770);
   proxy      — инструменты familytree проксируются в streamable-HTTP сессию
                бэкенда на каждый вызов (backend может быть остановлен между
-               вызовами — proxy-вызовы вернут подсказку запустить backend).
+               вызовами — proxy-вызовы вернут подсказку запустить backend);
+  enrich     — мутационные тулы в конец успешного ответа добавляют post-read
+               изменённой сущности + текущий revision (дельта 26.12.2026).
+
+Пост-рид мутаций (дельта 26.12.2026, директива владельца «в методы MCP
+добавить в конец чтение БД и обновление интерфейса»): _mutate — обёртка
+мутационных тулов — после успешного вызова бэкенда добавляет К ТЕКСТУ ответа
+(text + '\n\n' + трейлер; формат ответа мутации НЕ меняется): post-read
+изменённой сущности через существующие read-тулы (get_person /
+get_tree_notes; у семейных тулов read-тула нет — пометка с подсказкой) +
+текущий revision (get_revision отдельным вызовом — доказательство, что
+счётчик сдвинулся и UI обновится поллингом за ≤5с). Ошибка мутации
+(isError / JSON {"error": …} в ответе / транспортная недоступность) →
+ответ как есть, без трейлера. Признак успеха структурный (_proxy_result:
+isError + json.loads-проверка ключа "error"), не сравнение строк.
+Обогащение живёт ТОЛЬКО на стороне supervisor'а: бэкенд-тесты (бьют в /mcp
+напрямую, exact-match ассерты) не затронуты.
 
 Запуск: opencode (или любой MCP-клиент) спавнит `python mcp_supervisor.py`.
 Env: KINLEDGER_HOST (деф. 127.0.0.1), KINLEDGER_PORT (деф. 8770),
@@ -177,8 +193,10 @@ _own_proc: subprocess.Popen | None = None
 # --------------------------------------------------------------------------
 
 
-async def _call_backend(tool_name: str, arguments: dict[str, Any]) -> str:
-    """Один прокси-вызов: streamable-сессия → call_tool → закрыть."""
+async def _call_backend_result(tool_name: str, arguments: dict[str, Any]) -> tuple[bool, str]:
+    """Один прокси-вызов → (success, text). success=False — бэкенд вернул
+    isError (text — текст ошибки без префикса). Транспортные исключения НЕ
+    ловятся — их обрабатывает вызывающий (_proxy_result/_post_read_fetch)."""
     async with streamablehttp_client(
         BASE_URL + "/mcp", headers=_auth_headers()
     ) as (read, write, _):
@@ -187,28 +205,328 @@ async def _call_backend(tool_name: str, arguments: dict[str, Any]) -> str:
             result = await session.call_tool(tool_name, arguments)
     chunks = [c.text for c in result.content if isinstance(c, TextContent)]
     text = "\n".join(chunks) if chunks else ""
-    if getattr(result, "isError", False):
-        return f"Ошибка бэкенда: {text}"
-    return text
+    return (not getattr(result, "isError", False)), text
 
 
-async def _proxy(tool_name: str, arguments: dict[str, Any]) -> str:
-    """Прокси-вызов. Async: MCP-хендлер уже работает внутри event loop,
-    anyio.run() внутри хендлера запрещён («Already running asyncio»)."""
+async def _call_backend(tool_name: str, arguments: dict[str, Any]) -> str:
+    """Один прокси-вызов: streamable-сессия → call_tool → закрыть.
+    isError → строка «Ошибка бэкенда: {text}» (формат, привычный read-тулам)."""
+    ok, text = await _call_backend_result(tool_name, arguments)
+    return text if ok else f"Ошибка бэкенда: {text}"
+
+
+def _backend_json_error(text: str) -> bool:
+    """Логическая ошибка бэкенда в УСПЕШНОМ ответе: JSON-объект с ключом
+    "error". Бэкенд отдаёт ошибки тулов обычным возвращаемым значением
+    (isError=False — familytree/mcp_server.py возвращает _json({"error": …})),
+    поэтому признак успеха структурный, а не isError-only. Проверка через
+    json.loads — НЕ сравнение строк. Успешные ответы мутаций ключа "error"
+    не содержат (проверено по familytree/mcp_server.py, 26.12.2026)."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return False
+    return isinstance(data, dict) and "error" in data
+
+
+async def _proxy_result(tool_name: str, arguments: dict[str, Any]) -> tuple[bool, str]:
+    """Прокси-вызов с явным признаком успеха: (success, text).
+
+    success=True — бэкенд ответил без isError и без JSON-ошибки {"error": …};
+    text — ответ как есть. success=False — транспортная недоступность или
+    ошибка бэкенда; text — строка в прежнем формате _proxy («Бэкенд не
+    запущен…», «Бэкенд не отвечает…», «Proxy-вызов … не удался…»,
+    «Ошибка бэкенда: …»; для JSON-ошибки — ответ как есть). Мутационная
+    обёртка (_mutate) по success решает: трейлер или ответ как есть.
+    """
     if not _port_busy():
-        return (
+        return False, (
             f"Бэкенд не запущен ({BASE_URL}). Вызови backend_start(), "
             "затем повтори операцию."
         )
     try:
-        return await _call_backend(tool_name, arguments)
+        ok, text = await _call_backend_result(tool_name, arguments)
     except (httpx.ConnectError, ConnectionError, OSError):
-        return (
+        return False, (
             f"Бэкенд не отвечает на {BASE_URL}/mcp (возможно, останавливается "
             "или падает). Проверь backend_status()."
         )
     except Exception as e:
-        return f"Proxy-вызов {tool_name} не удался: {type(e).__name__}: {e}"
+        return False, f"Proxy-вызов {tool_name} не удался: {type(e).__name__}: {e}"
+    if not ok:
+        return False, f"Ошибка бэкенда: {text}"
+    if _backend_json_error(text):
+        return False, text
+    return True, text
+
+
+async def _proxy(tool_name: str, arguments: dict[str, Any]) -> str:
+    """Прокси-вызов (read-тулы): текст как раньше (тонкая обёртка над
+    _proxy_result — success отбрасывается). Async: MCP-хендлер уже работает
+    внутри event loop, anyio.run() внутри хендлера запрещён
+    («Already running asyncio»)."""
+    _, text = await _proxy_result(tool_name, arguments)
+    return text
+
+
+# --------------------------------------------------------------------------
+# post-read трейлер мутаций (дельта 26.12.2026)
+# --------------------------------------------------------------------------
+# Директива владельца 26.12.2026: «в методы MCP добавить в конец чтение БД и
+# обновление интерфейса». Чистые функции (post_read_plan, build_trailer) — без
+# сети, юнит-тестируемые (tests/test_mcp_supervisor_trailer.py); async-часть
+# (_post_read_fetch/_fetch_revision/_post_read/_mutate) ходит в бэкенд.
+
+_FAMILY_NO_READ_MARK = (
+    "post-read семьи: read-тула нет "
+    "(список семей — tree_overview/get_tree_structure)"
+)
+
+# update_ui_settings: пост-рид не нужен по смыслу — ответ мутации уже содержит
+# полный набор настроек (сверено: familytree/mcp_server.py → patch_settings).
+# В реестре supervisor'а ЕСТЬ read-тул get_ui_settings, поэтому пометка — не
+# «read-тула нет» (это было бы неправдой), а честная причина избыточности.
+_UI_SETTINGS_NO_READ_MARK = (
+    "post-read настроек интерфейса не нужен: "
+    "ответ update_ui_settings уже содержит полный набор настроек"
+)
+
+
+def _person_id_from_json(text: str, *path: str) -> str | None:
+    """Непустая строка из JSON-ответа по пути ключей; None — чего нет или
+    ответ не JSON. Используется для add_person ({"person": {"id": …}}) и
+    update_media ({"media": {"person_id": …}}) — id пост-рида берётся из
+    ответа мутации, в arguments их нет."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return None
+    node: Any = data
+    for key in path:
+        if not isinstance(node, dict) or key not in node:
+            return None
+        node = node[key]
+    return node if isinstance(node, str) and node else None
+
+
+# Результат post_read_plan: либо (read_tool, read_args) для вызова пост-рида,
+# либо (None, пометка-строка) — пост-рида нет (печатается в трейлер как есть).
+ReadPlan = tuple[str | None, dict[str, Any] | str | None]
+
+
+def post_read_plan(
+    tool_name: str,
+    arguments: dict[str, Any],
+    mutation_text: str = "",
+) -> ReadPlan:
+    """Чистый маппинг мутационного тула на пост-рид (без сети).
+
+    Возвращает (read_tool, read_args) — вызов через _call_backend; либо
+    (None, пометка) — пост-рида нет, пометка печатается в трейлер КАК ЕСТЬ:
+      - add_person/update_person — id человека из ответа мутации
+        ({"person": {"id": …}}, канонический UUID). update_person принимает и
+        UUID, и точное имя: после переименования пост-рид по исходному
+        аргументу искал бы СТАРОЕ имя → «person not found» (ревью
+        26.12.2026); id не извлечён — «post-read недоступен: id не извлечён»;
+      - delete_person — get_person(id из arguments): после удаления
+        отсутствие персоны = подтверждение удаления;
+      - update_media — person_id медиа из ответа ({"media": {"person_id": …}};
+        в arguments update_media person_id нет);
+      - set_avatar/attach_media/delete_media — get_person(person_id);
+      - add_relationship/remove_relationship — ТИПО-ЗАВИСИМО (ревью
+        26.12.2026): type='parent_child' → РЕБЁНОК (b_id; бэкенд: a=родитель,
+        b=ребёнок, ответ содержит parent_id/child_id); type='spouse' (алиас
+        семьи) → a_id;
+      - add_bio_block — get_person(id_or_name из arguments): блок живёт
+        внутри персоны, карточка подтвердит;
+      - update_bio_block/delete_bio_block — person_id из ответа мутации
+        ({"block": {"person_id": …}} — строка bio_blocks содержит person_id;
+        в arguments только block_id). Ответ delete_bio_block — лишь
+        {"ok", "deleted_id"} → фактически всегда пометка (сверено с
+        familytree/mcp_server.py);
+      - update_ui_settings — пост-рид не нужен: ответ уже содержит полный
+        набор настроек (_UI_SETTINGS_NO_READ_MARK);
+      - set_tree_notes — get_tree_notes(tree_id);
+      - add_family/update_family/remove_family/set_family_name — read-тула
+        семьи нет (список семей — tree_overview/get_tree_structure);
+      - прочие тулы — «нет маппинга» (защитная ветка).
+    """
+    if tool_name in ("add_person", "update_person"):
+        pid = _person_id_from_json(mutation_text, "person", "id")
+        if pid is None:
+            return None, "post-read недоступен: id не извлечён"
+        return "get_person", {"id_or_name": pid}
+    if tool_name == "delete_person":
+        pid = arguments.get("id")
+        if not pid:
+            return None, f"post-read недоступен: id не передан ({tool_name})"
+        return "get_person", {"id_or_name": pid}
+    if tool_name == "update_media":
+        pid = _person_id_from_json(mutation_text, "media", "person_id")
+        if pid is None:
+            return None, (
+                "post-read недоступен: person_id не извлечён "
+                "из ответа update_media"
+            )
+        return "get_person", {"id_or_name": pid}
+    if tool_name in ("set_avatar", "attach_media", "delete_media"):
+        pid = arguments.get("person_id")
+        if not pid:
+            return None, f"post-read недоступен: person_id не передан ({tool_name})"
+        return "get_person", {"id_or_name": pid}
+    if tool_name in ("add_relationship", "remove_relationship"):
+        # Типо-зависимый маппинг: parent_child — пост-рид ребёнка (b_id),
+        # spouse — a_id (семейный алиас). Сверено с бэкендом: a=родитель,
+        # b=ребёнок; ответ add_relationship содержит parent_id/child_id.
+        if arguments.get("type") == "parent_child":
+            pid, key = arguments.get("b_id"), "b_id"
+        else:
+            pid, key = arguments.get("a_id"), "a_id"
+        if not pid:
+            return None, f"post-read недоступен: {key} не передан ({tool_name})"
+        return "get_person", {"id_or_name": pid}
+    if tool_name == "add_bio_block":
+        pid = arguments.get("id_or_name")
+        if not pid:
+            return None, f"post-read недоступен: id_or_name не передан ({tool_name})"
+        return "get_person", {"id_or_name": pid}
+    if tool_name in ("update_bio_block", "delete_bio_block"):
+        # person_id в arguments НЕТ (только block_id) — извлекаем из ответа
+        # мутации (строка bio_blocks содержит person_id NOT NULL). У
+        # delete_bio_block ответ лишь {"ok", "deleted_id"} → фактически
+        # всегда пометка (сверено с бэкендом 26.12.2026).
+        pid = _person_id_from_json(mutation_text, "block", "person_id")
+        if pid is None:
+            return None, "post-read недоступен: person_id не извлечён"
+        return "get_person", {"id_or_name": pid}
+    if tool_name == "update_ui_settings":
+        return None, _UI_SETTINGS_NO_READ_MARK
+    if tool_name == "set_tree_notes":
+        return "get_tree_notes", {"tree_id": arguments.get("tree_id", "")}
+    if tool_name in ("add_family", "update_family", "remove_family", "set_family_name"):
+        return None, _FAMILY_NO_READ_MARK
+    return None, f"post-read недоступен: нет маппинга для {tool_name}"
+
+
+def build_trailer(
+    tool_name: str,
+    arguments: dict[str, Any] | None = None,
+    post_read_text: str | None = None,
+    revision: int | None = None,
+    post_read_error: str | None = None,
+    no_read_mark: str | None = None,
+    revision_error: str | None = None,
+) -> str:
+    """Чистая сборка трейлера пост-рида (без сети — юнит-тестируемая).
+
+    Формат (приклеивается к ответу мутации как text + '\\n\\n' + трейлер —
+    формат ответа мутации не меняется):
+        --- post-read (revision N) ---
+        <ответ пост-рида или пометка>
+        [revision недоступен: <err>]   ← если revision не получен
+
+    Ветки (требование 26.12.2026):
+    - пост-рид успешен → текст ответа КАК ЕСТЬ (включая JSON {"error": …} —
+      для delete_person отсутствие персоны = подтверждение удаления);
+    - пост-рид упал (транспорт) → «post-read недоступен: <err>»;
+    - пост-рида не было (нет маппинга) → no_read_mark КАК ЕСТЬ (причина из
+      post_read_plan; если не передан — выводится из плана);
+    - revision упал → пометка «revision недоступен: <err>»;
+    - оба упали → блок с обеими пометками.
+    """
+    rev_label = str(revision) if revision is not None else "недоступен"
+    lines = [f"--- post-read (revision {rev_label}) ---"]
+    if post_read_text is not None:
+        lines.append(post_read_text)
+    elif no_read_mark is not None:
+        lines.append(no_read_mark)
+    elif post_read_error is not None:
+        lines.append(f"post-read недоступен: {post_read_error}")
+    else:
+        _, reason = post_read_plan(tool_name, arguments or {})
+        lines.append(reason or f"post-read недоступен: нет маппинга для {tool_name}")
+    if revision is None and revision_error:
+        lines.append(f"revision недоступен: {revision_error}")
+    return "\n".join(lines)
+
+
+async def _post_read_fetch(
+    read_tool: str, read_args: dict[str, Any]
+) -> tuple[str | None, str | None]:
+    """Вызов read-тула пост-рида: (ответ, None) при ЛЮБОМ ответе бэкенда —
+    включая JSON {"error": …} и isError-строки (ответ есть → пост-рид
+    состоялся; для delete_person отсутствие персоны = подтверждение удаления);
+    (None, строка) — бэкенд транспортно недоступен."""
+    if not _port_busy():
+        return None, f"Бэкенд не запущен ({BASE_URL})"
+    try:
+        return await _call_backend(read_tool, read_args), None
+    except (httpx.ConnectError, ConnectionError, OSError):
+        return None, f"Бэкенд не отвечает на {BASE_URL}/mcp"
+    except Exception as e:
+        return None, f"Proxy-вызов {read_tool} не удался: {type(e).__name__}: {e}"
+
+
+async def _fetch_revision() -> tuple[int | None, str | None]:
+    """get_revision ОТДЕЛЬНЫМ вызовом после успешной мутации (не парсится из
+    ответа мутации): (revision, None) или (None, пометка)."""
+    text, err = await _post_read_fetch("get_revision", {})
+    if err is not None:
+        return None, err
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return None, f"ответ get_revision не JSON: {text!r}"
+    rev = data.get("revision") if isinstance(data, dict) else None
+    if isinstance(rev, bool) or not isinstance(rev, int):
+        return None, f"revision не извлечён из ответа get_revision: {text!r}"
+    return rev, None
+
+
+async def _post_read(
+    tool_name: str, arguments: dict[str, Any], mutation_text: str
+) -> tuple[str | None, str | None, str | None]:
+    """Пост-рид изменённой сущности по маппингу post_read_plan.
+
+    Возвращает (post_read_text, post_read_error, no_read_mark): по одному
+    непустому элементу (или все None — защитная ветка). Транспортная ошибка
+    пост-рида → post_read_error (сырая строка; build_trailer оформит
+    «post-read недоступен: …»); отсутствие маппинга → no_read_mark из плана.
+    """
+    read_tool, plan_info = post_read_plan(tool_name, arguments, mutation_text)
+    if read_tool is None:
+        return None, None, plan_info
+    text, err = await _post_read_fetch(read_tool, plan_info)
+    if err is not None:
+        return None, err, None
+    return text, None, None
+
+
+async def _mutate(tool_name: str, arguments: dict[str, Any]) -> str:
+    """Мутационный прокси-вызов с трейлером (дельта 26.12.2026).
+
+    Успех (_proxy_result.success) → К ТЕКСТУ ответа добавляется пост-рид
+    изменённой сущности + текущий revision (text + '\\n\\n' + трейлер — формат
+    ответа мутации не меняется). Ошибка/недоступность → ответ как есть, без
+    трейлера (пост-рид и revision не вызываются).
+    """
+    success, text = await _proxy_result(tool_name, arguments)
+    if not success:
+        return text
+    post_read_text, post_read_error, no_read_mark = await _post_read(
+        tool_name, arguments, text
+    )
+    revision, revision_error = await _fetch_revision()
+    trailer = build_trailer(
+        tool_name,
+        arguments,
+        post_read_text,
+        revision,
+        post_read_error=post_read_error,
+        no_read_mark=no_read_mark,
+        revision_error=revision_error,
+    )
+    return f"{text}\n\n{trailer}"
 
 
 # --------------------------------------------------------------------------
@@ -231,7 +549,12 @@ mcp = FastMCP(
         "add_person, get_tree_notes, set_tree_notes) принимают необязательный "
         "tree_id: пусто — первое дерево; если в БД несколько деревьев, tree_id "
         "обязателен (иначе ошибка со списком деревьев — id + имя). "
-        "ID людей — UUID или точное имя."
+        "ID людей — UUID или точное имя. "
+        "Мутационные тулы (add/update/delete/remove/set/attach_*) в конец "
+        "успешного ответа добавляют пост-рид изменённой сущности (или пометку "
+        "о его недоступности) и revision "
+        "(счётчик записей БД — по нему UI обновляется поллингом за ≤5с); "
+        "при ошибке возвращается ответ бэкенда без пост-рида."
     ),
 )
 
@@ -435,7 +758,7 @@ async def add_person(
         args["spouse_id"] = spouse_id
     if tree_id:
         args["tree_id"] = tree_id
-    return await _proxy("add_person", args)
+    return await _mutate("add_person", args)
 
 
 @mcp.tool()
@@ -466,24 +789,26 @@ async def update_person(
     ):
         if value is not None:
             args[field] = value
-    return await _proxy("update_person", args)
+    return await _mutate("update_person", args)
 
 
 @mcp.tool()
 async def delete_person(id: str) -> str:
     """Удалить человека (связи и медиа-строки — каскадом; медиа-файлы удаляются
     с диска после коммита — P2-10). [proxy]"""
-    return await _proxy("delete_person", {"id": id})
+    return await _mutate("delete_person", {"id": id})
 
 
 @mcp.tool()
 async def add_bio_block(id_or_name: str, category: str, text: str, ord: int | None = None) -> str:
     """Добавить блок биографии человеку (id или точное имя). category — свободная
-    непустая строка (рекоменд. summary|life|war|stories|documents|questions|legacy). [proxy]"""
+    непустая строка (рекоменд. summary|life|war|stories|documents|questions|legacy).
+    В конец успешного ответа добавляется пост-рид (карточка персоны) + revision.
+    [proxy]"""
     args: dict[str, Any] = {"id_or_name": id_or_name, "category": category, "text": text}
     if ord is not None:
         args["ord"] = ord
-    return await _proxy("add_bio_block", args)
+    return await _mutate("add_bio_block", args)
 
 
 @mcp.tool()
@@ -493,25 +818,29 @@ async def update_bio_block(
     text: str | None = None,
     ord: int | None = None,
 ) -> str:
-    """Частично обновить блок биографии (category/text/ord); None — не трогать. [proxy]"""
+    """Частично обновить блок биографии (category/text/ord); None — не трогать.
+    В конец успешного ответа добавляется пост-рид (карточка персоны — person_id
+    из ответа) + revision. [proxy]"""
     args: dict[str, Any] = {"block_id": block_id}
     for field, value in (("category", category), ("text", text), ("ord", ord)):
         if value is not None:
             args[field] = value
-    return await _proxy("update_bio_block", args)
+    return await _mutate("update_bio_block", args)
 
 
 @mcp.tool()
 async def delete_bio_block(block_id: str) -> str:
-    """Удалить блок биографии. [proxy]"""
-    return await _proxy("delete_bio_block", {"block_id": block_id})
+    """Удалить блок биографии. В конец успешного ответа добавляется revision
+    (пост-рид карточки персоны недоступен: ответ содержит лишь deleted_id).
+    [proxy]"""
+    return await _mutate("delete_bio_block", {"block_id": block_id})
 
 
 @mcp.tool()
 async def add_relationship(a_id: str, b_id: str, type: str) -> str:
     """Добавить связь: type='parent_child' (a=родитель, b=ребёнок) или type='spouse'.
     type='spouse' — совместимый алиас add_family: создаёт семью БЕЗ дат. [proxy]"""
-    return await _proxy("add_relationship",
+    return await _mutate("add_relationship",
                   {"a_id": a_id, "b_id": b_id, "type": type})
 
 
@@ -519,7 +848,7 @@ async def add_relationship(a_id: str, b_id: str, type: str) -> str:
 async def remove_relationship(a_id: str, b_id: str, type: str) -> str:
     """Удалить связь: type='parent_child' (a=родитель, b=ребёнок) или type='spouse'.
     type='spouse' — совместимый алиас remove_family (удаляет семью пары). [proxy]"""
-    return await _proxy("remove_relationship",
+    return await _mutate("remove_relationship",
                   {"a_id": a_id, "b_id": b_id, "type": type})
 
 
@@ -531,12 +860,16 @@ async def add_family(
     end_date: str = "",
     end_reason: str = "",
     note: str = "",
+    marriage_order_a: int | None = None,
+    marriage_order_b: int | None = None,
 ) -> str:
     """Создать семью (брачный союз) с периодом брака. a_id/b_id — UUID или точное
     имя. Даты — строки как есть: marriage_date — заключение брака; end_date —
     развод или смерть одного из супругов; end_reason — ''|'divorce'|'death'|
     'other' ('' — период открыт). note — пометка (напр. «предварительно»).
-    Идемпотентно по паре. [proxy]"""
+    marriage_order_a/marriage_order_b — персонные порядковые номера брака
+    (целое >= 1; None — не задан): для person_a/person_b раздельно, у супругов
+    могут различаться. Идемпотентно по паре. [proxy]"""
     args: dict[str, Any] = {"a_id": a_id, "b_id": b_id}
     if marriage_date:
         args["marriage_date"] = marriage_date
@@ -546,7 +879,11 @@ async def add_family(
         args["end_reason"] = end_reason
     if note:
         args["note"] = note
-    return await _proxy("add_family", args)
+    if marriage_order_a is not None:
+        args["marriage_order_a"] = marriage_order_a
+    if marriage_order_b is not None:
+        args["marriage_order_b"] = marriage_order_b
+    return await _mutate("add_family", args)
 
 
 @mcp.tool()
@@ -556,23 +893,29 @@ async def update_family(
     end_date: str | None = None,
     end_reason: str | None = None,
     note: str | None = None,
+    marriage_order_a: int | None = None,
+    marriage_order_b: int | None = None,
 ) -> str:
-    """Частично обновить семью (даты/причина/note); None — не трогать. Семья
-    по id (из get_person/get_tree_structure). [proxy]"""
+    """Частично обновить семью (даты/причина/note/персонные номера); None —
+    не трогать. marriage_order_a/marriage_order_b — порядковые номера брака
+    для person_a/person_b раздельно (целое >= 1 при явной передаче).
+    Семья по id (из get_person/get_tree_structure). [proxy]"""
     args: dict[str, Any] = {"family_id": family_id}
     for field, value in (
         ("marriage_date", marriage_date), ("end_date", end_date),
         ("end_reason", end_reason), ("note", note),
+        ("marriage_order_a", marriage_order_a),
+        ("marriage_order_b", marriage_order_b),
     ):
         if value is not None:
             args[field] = value
-    return await _proxy("update_family", args)
+    return await _mutate("update_family", args)
 
 
 @mcp.tool()
 async def remove_family(family_id: str) -> str:
     """Удалить семью (брачный союз) по id. [proxy]"""
-    return await _proxy("remove_family", {"family_id": family_id})
+    return await _mutate("remove_family", {"family_id": family_id})
 
 
 @mcp.tool()
@@ -593,7 +936,7 @@ async def attach_media(
         args["title"] = title
     if description:
         args["description"] = description
-    return await _proxy("attach_media", args)
+    return await _mutate("attach_media", args)
 
 
 @mcp.tool()
@@ -606,7 +949,7 @@ async def list_media(person_id: str) -> str:
 async def delete_media(person_id: str, media_id: str) -> str:
     """Удалить медиа человека (строку БД + локальный файл). person_id — UUID или
     точное имя; media_id — UUID медиа (из list_media). [proxy]"""
-    return await _proxy("delete_media",
+    return await _mutate("delete_media",
                         {"person_id": person_id, "media_id": media_id})
 
 
@@ -616,27 +959,33 @@ async def update_media(
     kind: str | None = None,
     title: str | None = None,
     description: str | None = None,
+    rotation: int | None = None,
 ) -> str:
-    """Частично обновить метаданные медиа (title/description/kind); None — не
-    трогать. media_id — UUID медиа (из list_media). Файл не меняется. [proxy]"""
+    """Частично обновить метаданные медиа (title/description/kind/rotation);
+    None — не трогать. media_id — UUID медиа (из list_media). Файл не меняется.
+    rotation — ручной поворот фото в градусах, кратные 90; отрицательные
+    нормализуются бэкендом в [0, 360) (напр. -90 → 270). [proxy]"""
     args: dict[str, Any] = {"media_id": media_id}
-    for field, value in (("kind", kind), ("title", title), ("description", description)):
+    for field, value in (
+        ("kind", kind), ("title", title), ("description", description),
+        ("rotation", rotation),
+    ):
         if value is not None:
             args[field] = value
-    return await _proxy("update_media", args)
+    return await _mutate("update_media", args)
 
 
 @mcp.tool()
 async def set_avatar(person_id: str, source: str) -> str:
     """Установить фото человека (people.photo). source — локальный путь
     (файл копируется в data/media/<pid>/) или URL. [proxy]"""
-    return await _proxy("set_avatar", {"person_id": person_id, "source": source})
+    return await _mutate("set_avatar", {"person_id": person_id, "source": source})
 
 
 @mcp.tool()
 async def set_family_name(name: str) -> str:
     """Установить имя семьи (meta.family_name). [proxy]"""
-    return await _proxy("set_family_name", {"name": name})
+    return await _mutate("set_family_name", {"name": name})
 
 
 @mcp.tool()
@@ -653,7 +1002,7 @@ async def set_tree_notes(notes: str, tree_id: str = "") -> str:
     строка очищает). tree_id — UUID дерева; пусто — первое дерево (если
     в БД несколько деревьев, tree_id обязателен — иначе ошибка со списком
     деревьев). [proxy]"""
-    return await _proxy("set_tree_notes", {"notes": notes, "tree_id": tree_id})
+    return await _mutate("set_tree_notes", {"notes": notes, "tree_id": tree_id})
 
 
 @mcp.tool()
@@ -677,8 +1026,10 @@ async def update_ui_settings(patch_json: str) -> str:
     """Частично обновить настройки интерфейса. patch_json — JSON-объект
     с ключами: theme ("dark"|"light"), circle_size (80–200),
     font_size (12–20), texture_opacity (0–1), font_family ("sans"|"serif"|"round"),
-    mcp_enabled (bool; false отключит и этот транспорт — только REST/UI). [proxy]"""
-    return await _proxy("update_ui_settings", {"patch_json": patch_json})
+    mcp_enabled (bool; false отключит и этот транспорт — только REST/UI).
+    Ответ содержит полный набор настроек; в конец успешного ответа добавляется
+    revision (пост-рид не нужен). [proxy]"""
+    return await _mutate("update_ui_settings", {"patch_json": patch_json})
 
 
 # --------------------------------------------------------------------------

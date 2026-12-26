@@ -183,3 +183,55 @@ def test_mcp_add_relationship_spouse_alias(mcp_env):
         assert not any(f["id"] == fid for f in gp2.get("families", []))
 
     asyncio.run(run())
+
+def test_mcp_family_marriage_orders(mcp_env):
+    base, ids = mcp_env
+
+    async def run():
+        # add_family с РАЗНЫМИ персонными номерами (требование владельца
+        # 26.12: у одного супруга 1-й брак, у другого 3-й) — значения видно
+        # в DTO; пара нормализована (person_a < person_b).
+        r = await _call(base, "add_family", {
+            "a_id": ids["a"], "b_id": ids["b"],
+            "marriage_order_a": 2, "marriage_order_b": 5})
+        assert "family" in r, r
+        fam = r["family"]
+        pa, pb = sorted((ids["a"], ids["b"]))
+        assert fam["a"] == pa and fam["b"] == pb
+        assert fam["marriage_order_a"] == 2
+        assert fam["marriage_order_b"] == 5
+        fid = fam["id"]
+
+        # update_family: смена номера ОДНОГО поля — другое не трогаем.
+        r2 = await _call(base, "update_family", {
+            "family_id": fid, "marriage_order_b": 3})
+        assert r2["family"]["marriage_order_b"] == 3, r2
+        assert r2["family"]["marriage_order_a"] == 2, r2
+
+        # update_family без номеров — не трогаем (None).
+        r3 = await _call(base, "update_family", {"family_id": fid, "note": "x"})
+        assert r3["family"]["marriage_order_a"] == 2
+        assert r3["family"]["marriage_order_b"] == 3
+        assert r3["family"]["note"] == "x"
+
+        # 0 и -1 не валидны как ordinal — error (для каждого поля),
+        # значения не меняются.
+        for field, bad in (("marriage_order_a", 0), ("marriage_order_a", -1),
+                           ("marriage_order_b", 0), ("marriage_order_b", -1)):
+            r4 = await _call(base, "update_family",
+                             {"family_id": fid, field: bad})
+            assert "error" in r4, r4
+            assert field in r4["error"], r4
+        r5 = await _call(base, "update_family", {"family_id": fid})
+        assert r5["family"]["marriage_order_a"] == 2, r5
+        assert r5["family"]["marriage_order_b"] == 3, r5
+
+        # add_family с 0 — error (семья не создаётся) — для каждого поля.
+        for field in ("marriage_order_a", "marriage_order_b"):
+            r6 = await _call(base, "add_family", {
+                "a_id": ids["a"], "b_id": ids["c"], field: 0})
+            assert "error" in r6, r6
+            assert field in r6["error"], r6
+
+    asyncio.run(run())
+

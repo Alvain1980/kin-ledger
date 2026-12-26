@@ -96,7 +96,10 @@ export interface ParentChild {
  * Даты — строки как есть (свободный текст): marriage_date — заключение
  * брака; end_date — развод или смерть одного из супругов; end_reason —
  * ''|'divorce'|'death'|'other' ('' — период открыт); note — пометка
- * (напр. «предварительно»).
+ * (напр. «предварительно»); marriage_order_a/_b — ПЕРСОННЫЕ порядковые
+ * номера брака (1, 2, …; null/отсутствует — неизвестен): номер для a и
+ * для b раздельно — у супругов он может различаться (требование
+ * владельца 26.12.2026).
  */
 export interface Family {
   id: string
@@ -106,6 +109,10 @@ export interface Family {
   end_date: string
   end_reason: '' | 'divorce' | 'death' | 'other'
   note: string
+  /** Персонный номер брака для партнёра a (целое >= 1); null/отсутствует — неизвестен. */
+  marriage_order_a?: number | null
+  /** Персонный номер брака для партнёра b (целое >= 1); null/отсутствует — неизвестен. */
+  marriage_order_b?: number | null
 }
 
 /**
@@ -313,11 +320,14 @@ export interface CreateFamilyRequest {
   end_date?: string
   end_reason?: '' | 'divorce' | 'death' | 'other'
   note?: string
+  marriage_order_a?: number | null
+  marriage_order_b?: number | null
 }
 
 /** Тело PATCH /api/families/{family_id}: частичное обновление; None не шлём. */
 export type UpdateFamilyRequest = Partial<
-  Pick<Family, 'marriage_date' | 'end_date' | 'end_reason' | 'note'>
+  Pick<Family, 'marriage_date' | 'end_date' | 'end_reason' | 'note'
+    | 'marriage_order_a' | 'marriage_order_b'>
 >
 
 /** Ответ GET /api/health. */

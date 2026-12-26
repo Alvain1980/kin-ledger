@@ -176,13 +176,15 @@ Pydantic-схемы (`familytree/models.py`): `Gender = Literal["m","f"]`,
 родителей, ни детей, ни супруга) в визуальное дерево **не попадают**, но остаются в БД.
 
 - Точка среза — `get_tree()` в `api.py`: множество «связанных» `person_id` строится по обоим концам
-  parent-child рёбер и обоим супругам; `people` фильтруется по нему; `payload_people` и
-  `stats.people_count` — по отфильтрованному списку. Рёбра и gens не тронуты.
+  parent-child рёбер и обоим супругам; `people` фильтруется по нему; `payload_people` — по
+  отфильтрованному списку; `stats.people_count` считает ВСЕХ (решение владельца 26.12.2026:
+  изолированный виден в ленте «Данные», шапка «N чел.» не скрывает его). Рёбра и gens не тронуты.
 - `/api/people/{id}`, MCP-сервер и seed не тронуты — сирота там остаётся доступен.
-- **Сид:** в БД 14 человек, в дереве **13** (изолирован Смирнов Фёдор Игнатьевич). Расхождение
-  «дерево 13 / БД 14» — **штатное, не баг**. `/api/health` по-прежнему отдаёт `people_count == 14` (из БД).
+- **Сид:** в БД 14 человек, в массиве `people` **13** (изолирован Смирнов Фёдор Игнатьевич).
+  Расхождение «массив 13 / БД 14» — **штатное, не баг**, и теперь оно же в `stats.people_count == 14`
+  (паритет с `/api/health` и GET /api/trees). `/api/health` отдаёт `people_count == 14` (из БД).
 - Подтверждение — `tests/smoke_test.py`: `tree_seeded_family` ждёт `len(people) == 13` и
-  `stats.people_count == 13`, `tree_isolated_excluded` (Фёдора в дереве нет), health — 14.
+  `stats.people_count == 14`, `tree_isolated_excluded` (Фёдора в дереве нет), health — 14.
 
 **Форма ответа `GET /api/tree`** (`api.py`, `TreeResponse`):
 
@@ -194,12 +196,13 @@ Pydantic-схемы (`familytree/models.py`): `Gender = Literal["m","f"]`,
   "isolated": [ /* изолированные несут media наравне с people (фикс 15.12) */ ],
   "parent_child": [ { "parent_id": "…", "child_id": "…" }, … ],
   "families": [ /* FamilyPair: { id, a, b, marriage_date, end_date, end_reason, note } */ ],
-  "stats": { "people_count": 13, "generations": 4 }
+  "stats": { "people_count": 14, "generations": 4 }
 }
 ```
 
 <!-- Форма ответа сверена с api.py get_tree (L245–253) на 20.12.2026: ключ `spouses` заменён на
-`families` (дельта 18.12), добавлены `tree_id` и `isolated`. Числа people_count/generations — сид 12.12. -->
+`families` (дельта 18.12), добавлены `tree_id` и `isolated`. Числа people_count/generations — сид 12.12;
+people_count с 26.12.2026 включает isolated (решение владельца), поэтому сид-пример даёт 14. -->
 
 ---
 
@@ -377,7 +380,8 @@ safety-бэкап), `test_backup_api.py` (HTTP-эндпоинты /api/backup/*,
 python tests/smoke_test.py
 ```
 
-Ждёт: tree — 13 человек (фильтр сирот), health — 14 (БД), `tree_isolated_excluded`.
+Ждёт: tree — массив people 13 (фильтр сирот), stats.people_count 14 (включая сироту),
+health — 14 (БД), `tree_isolated_excluded`.
 
 EXE-гейт: `scripts/ci_smoke.py` (W7) — приёмка собранного `KinLedger.exe` в сервер-режиме
 (`KINLEDGER_NO_BROWSER=1`): single-instance пре-чек, изолированный DATA_DIR (прод

@@ -107,9 +107,12 @@ Query-параметр (опциональный): `tree_id` — id дерева
 - `isolated` — люди БД с нулём рёбер (ни parent_child, ни families). В визуальное
   дерево НЕ входят (решение 12.12.2026: `people` их не содержит), но возвращаются
   отдельно по запросу 13.12.2026 — нужны фронту в списках кандидатов «Мать»/«Отец»
-  (пример демо-сида: Смирнов Фёдор Игнатьевич). Структура — Person БЕЗ media-обёртки;
-  порядок тот же, что у `people` (поколение, затем имя). `stats.people_count`
-  и рёбра изолированных не касаются.
+  (пример демо-сида: Смирнов Фёдор Игнатьевич). Структура — PersonWithMedia
+  (Person + media[], наравне с `people`, фикс 15.12.2026); порядок тот же,
+  что у `people` (поколение, затем имя). Рёбра изолированных не касаются.
+  `stats.people_count` включает изолированных (решение владельца 26.12.2026):
+  равно полному числу людей дерева = len(people) + len(isolated); паритет с
+  COUNT(*) в GET /api/trees и с tree_overview MCP.
 
 ### `GET /api/people/{id}`
 ```json
@@ -217,23 +220,33 @@ Body (JSON):
 Паритет с MCP `add_family`: REST/UI может женить двух существующих и сразу
 задать период. Body (JSON):
 ```json
-{"person_b": "id", "marriage_date": "str?", "end_date": "str?", "end_reason": "''|'divorce'|'death'|'other'?", "note": "str?"}
+{"person_b": "id", "marriage_date": "str?", "end_date": "str?", "end_reason": "''|'divorce'|'death'|'other'?", "note": "str?", "marriage_order_a": "int?", "marriage_order_b": "int?"}
 ```
 - Валидация (по порядку, по образцу прежних spouses-роутов):
   - `person_id` не существует → **404**;
   - `person_b` не существует → **400** `{"error": "unknown person id: …"}`;
   - `person_b == person_id` → **400** `{"error": "cannot be own spouse"}`;
-  - **cross-tree**: супруг в другом дереве → **400** `{"error": "cross-tree link not allowed: …"}`.
-- Идемпотентно по паре: если семья уже есть — возвращается как есть (даты не затираются).
+  - **cross-tree**: супруг в другом дереве → **400** `{"error": "cross-tree link not allowed: …"}`;
+  - **marriage_order_a** / **marriage_order_b** передано и < 1 (0, отрицательное) → **400** `{"error": "marriage_order_a must be >= 1 (null means unknown), got: …"}` — сообщение упоминает конкретное поле (a или b).
+- Идемпотентно по паре: если семья уже есть — возвращается как есть (даты и номер не затираются).
 - Даты — свободный текст как есть: `marriage_date` — заключение брака; `end_date` —
   развод или смерть одного из супругов (по `end_reason`). `note` — пометки
   («год предварительный», годовщина и пр.).
+- `marriage_order_a` / `marriage_order_b` — ПЕРСОННЫЕ порядковые номера брака
+  (целое ≥ 1): номер задаётся для КАЖДОГО человека связи раздельно — у
+  супругов может различаться (для одного 1-й брак, для другого 3-й);
+  отсутствует/null — неизвестен (NULL). Номера привязаны к нормализованной
+  паре (person_a / person_b, a < b).
 - Ответ — созданный/существующий Family.
 
 ### `PATCH /api/families/{family_id}` → Family
 Body — произвольный набор полей Family (`marriage_date`, `end_date`, `end_reason`,
-`note`; каждое `str`). Частичное обновление: неуказанные поля не трогаются.
-404, если семьи нет.
+`note` — строки; `marriage_order_a`/`marriage_order_b` — целое ≥ 1 при явной
+передаче, иначе 400 с упоминанием конкретного поля).
+Частичное обновление: неуказанные поля не трогаются; явный
+`marriage_order_a: null` (или `marriage_order_b: null`) поле также не трогает
+(None-семантика PATCH; сброс в «неизвестен» не поддерживается). Поля
+НЕЗАВИСИМЫ: null у одного не влияет на другой. 404, если семьи нет.
 
 ### `DELETE /api/families/{family_id}` → `{"ok": true}`
 Удаляет семью. 404, если семьи нет.
@@ -369,8 +382,8 @@ MCP-сервер «familytree» (FastMCP, mcp SDK) смонтирован в э�
 `tree_overview(tree_id?)`, `list_people(query?, tree_id?)`, `get_person(id_or_name)` (в карточке — поля
 `blocks`, `families`), `get_tree_structure(tree_id?)`,
 `add_person(name?, role?, years?, bio?, gender?, parent_ids?[], spouse_id?, last_name?, first_name?, middle_name?, name_note?, tree_id?)` — нужно хотя бы одно из name/last_name/first_name (иначе в ответе `{"error": …}`, человек не создаётся),
-`add_family(person_id, person_b, marriage_date?, end_date?, end_reason?, note?)`,
-`update_family(family_id, marriage_date?, end_date?, end_reason?, note?)`,
+`add_family(person_id, person_b, marriage_date?, end_date?, end_reason?, note?, marriage_order_a?, marriage_order_b?)`,
+`update_family(family_id, marriage_date?, end_date?, end_reason?, note?, marriage_order_a?, marriage_order_b?)`,
 `remove_family(family_id)`,
 `update_person(id, …поля, включая last_name/first_name/middle_name/name_note)`, `delete_person(id)`, `add_relationship(a_id, b_id, type)`,
 `remove_relationship(a_id, b_id, type)`, `attach_media(person_id, source, kind?, title?, description?)`,
@@ -484,6 +497,8 @@ MCP-сервер «familytree» (FastMCP, mcp SDK) смонтирован в э�
   "end_date": "str ('' если союз не завершён)",
   "end_reason": "''|'divorce'|'death'|'other'",
   "note": "str (напр. «год предварительный»)",
+  "marriage_order_a": "int | null (персонный номер брака для person_a, ≥ 1; null — неизвестен)",
+  "marriage_order_b": "int | null (персонный номер брака для person_b, ≥ 1; null — неизвестен)",
   "tree_id": "uuid-строка",
   "created_at": "ISO-8601 UTC (…Z)",
   "updated_at": "ISO-8601 UTC (…Z)"
@@ -494,6 +509,10 @@ MCP-сервер «familytree» (FastMCP, mcp SDK) смонтирован в э�
   как есть; правило: дата заполняется только при источнике, год без
   источника не выдумывать (пометка «предварительно» — в `note`).
 - `note` — пометки (предварительность даты, годовщина и пр.); в графе не рендерится.
+- `marriage_order_a` / `marriage_order_b` — ПЕРСОННЫЕ порядковые номера брака
+  (целое ≥ 1; NULL/пусто = неизвестен; 0 и отрицательные не валидны как
+  ordinal — 400): номер для person_a и person_b задаётся РАЗДЕЛЬНО — у
+  супругов может различаться (требование владельца 26.12.2026).
 - Миграция spouse→families (идемпотентная, при инициализации БД): пары переносятся
   с пустыми датами, до мигрирующего запуска копия БД — в `data/backups/`; таблица
   `spouse` удаляется в той же транзакции.
@@ -503,7 +522,7 @@ MCP-сервер «familytree» (FastMCP, mcp SDK) смонтирован в э�
 - Паритет: REST (`POST /api/people/{id}/families`, `PATCH/DELETE /api/families/{id}`),
   MCP (`add_family`/`update_family`/`remove_family`; алиасы `add_relationship`/
   `remove_relationship(type='spouse')` без дат) и UI (секция «Союзы и браки» в
-  карточке — редактирование дат и note) — единые данные.
+  карточке — редактирование дат, note и порядкового номера брака) — единые данные.
 
 ## ФИО (полное имя) — дельта 20.12.2026
 

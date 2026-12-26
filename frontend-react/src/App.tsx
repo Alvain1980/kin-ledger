@@ -22,9 +22,10 @@
 // по сети».
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { PersonWithMedia, ServerMeta, TreeResponse, UiSettings } from './api/types'
+import type { Family, PersonWithMedia, ServerMeta, TreeResponse, UiSettings } from './api/types'
 import MermaidGraph from './components/MermaidGraph'
 import PersonDrawer from './components/PersonDrawer'
+import UnionCard from './components/UnionCard'
 import { ToastStack, showToast, errMessage } from './components/Toasts'
 import TokenGate from './components/TokenGate'
 import TreeSwitcher from './components/TreeSwitcher'
@@ -235,10 +236,40 @@ export default function App() {
   // selectedId = открытая персона (клик по узлу mermaid-графа); null — закрыт.
   const [selectedId, setSelectedId] = useState<string | null>(null)
 
-  // Drawer принадлежит виду графа: при смене вида закрываем его (в виде «Данные»
-  // выбор живёт в ленте DataScreen, selectedId здесь не используется).
+  // ---------- Боковая карточка союза (решение владельца 26.12.2026) ----------
+  // Клик по union-узлу графа ОТКРЫВАЕТ карточку союза UnionCard: unionCardId =
+  // id union-узла U<i> (i — индекс в tree.families, как строит buildMermaid).
+  // Повторный клик по тому же узлу закрывает карточку, другой узел —
+  // переключает; клик по узлу персоны сообщает null (режимы взаимоисключены).
+  // Правило владельца 26.12 «какой блок активен, та карточка справа»: правая
+  // панель ОДНА — открытие союза закрывает карточку человека (и наоборот:
+  // клик по персоне сбрасывает союз в MermaidGraph.openPersonRef; кнопка
+  // супруга внутри UnionCard тоже закрывает карточку союза).
+  // Единый источник состояния — здесь: MermaidGraph лишь сообщает клики
+  // (проп onUnionSelect), подсветка супругов/детей читает тот же проп
+  // selectedFamily (поведение highlight 20.12.2026 не тронуто).
+  const [unionCardId, setUnionCardId] = useState<string | null>(null)
+  const handleUnionSelect = useCallback((unionId: string | null) => {
+    const opening = unionId !== null && unionId !== unionCardId
+    setUnionCardId((prev) => (prev === unionId ? null : unionId))
+    if (opening) setSelectedId(null)
+  }, [unionCardId])
+  // Семья для карточки: разбор U<i> → tree.families[i]. Битый id или семья вне
+  // массива (внешняя мутация, смена дерева) → null: карточка не рендерится
+  // (тихо, тот же паттерн F4, что personGone у PersonDrawer).
+  const unionCardFamily = useMemo<Family | null>(() => {
+    if (state.status !== 'ready' || !unionCardId) return null
+    const m = /^U(\d+)$/.exec(unionCardId)
+    if (!m) return null
+    return state.tree.families[Number(m[1])] ?? null
+  }, [state, unionCardId])
+
+  // Drawer и карточка союза принадлежат виду графа: при смене вида закрываем
+  // оба (в виде «Данные» выбор живёт в ленте DataScreen, id здесь не
+  // используются).
   useEffect(() => {
     setSelectedId(null)
+    setUnionCardId(null)
   }, [view])
 
   // Единая точка перезапроса после любой мутации (legacy onMutated):
@@ -384,11 +415,38 @@ export default function App() {
     }
   }, [state.status, reloadTree])
 
-  // Переключение дерева (макро-уровень): выбранная персона привязана к
-  // предыдущему дереву — сбрасываем её и перезагружаем дерево.
+  // ---------- Хоткей F5: принудительное обновление фронта (владелец 26.12.2026) ----------
+  // Автообновление следит за /api/revision, но правки БД, сделанные мимо
+  // бэкенда (ручной SQL), счётчик не бампают — фронт их не видит, граф
+  // остаётся старым. В desktop-окне pywebview нативная перезагрузка страницы
+  // тоже не привязана. Хоткей прогоняет тот же триплет, что и попадание
+  // опроса: дерево (граф), заметки, список деревьев. preventDefault заменяет
+  // нативный reload браузера in-app-обновлением (вид и выбор сохраняются);
+  // e.repeat не даёт спамить зажатой клавишей.
+  useEffect(() => {
+    if (state.status !== 'ready') return
+    const onKey = (e: KeyboardEvent) => {
+      // Модификаторы не перехватываем: Ctrl+F5 (hard reload) и прочие
+      // сочетания остаются нативными (advisory ревью 26.12.2026)
+      if (e.key !== 'F5' || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return
+      e.preventDefault()
+      void reloadTree().then((tree) => {
+        if (tree) showToast(t('app.refreshed'))
+      })
+      setNotesRefreshKey((k) => k + 1)
+      setTreesKey((k) => k + 1)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [state.status, reloadTree, t])
+
+  // Переключение дерева (макро-уровень): выбранная персона И карточка союза
+  // привязаны к предыдущему дереву (U<i> — индекс в families ЭТОГО дерева) —
+  // сбрасываем оба и перезагружаем дерево.
   const switchToTree = useCallback(
     async (treeId: string) => {
       setSelectedId(null)
+      setUnionCardId(null)
       currentTreeIdRef.current = treeId
       await reloadTree({ treeId })
     },
@@ -507,7 +565,13 @@ export default function App() {
           граф-колонка (.graph-main: тулбар + вьюпорт) + боковая колонка
           карточки (PersonDrawer). На десктопе drawer — колонка layout и
           сжимает граф, а не накрывает его (app.css, @media min-width:768px);
-          на мобильном drawer остаётся full-screen sheet (M2, fixed). */}
+          на мобильном drawer остаётся full-screen sheet (M2, fixed).
+          Карточка союза (решение владельца 26.12.2026): между графом и
+          карточкой — сплиттер (первый ребёнок UnionCard), ширина персистится
+          в localStorage; клик-открытие/закрытие карточки граф НЕ рефит-ит
+          (правило владельца 26.12: зум сохраняется), refit остаётся за drag
+          сплиттера и шириной окна при открытой карточке (гард ResizeObserver
+          в MermaidGraph). */}
       {view === 'graph' ? (
         <div className="graph-layout">
           <div className="graph-main">
@@ -515,9 +579,32 @@ export default function App() {
               tree={tree}
               currentId={selectedId}
               onOpenPerson={setSelectedId}
+              // Боковая карточка союза (26.12.2026): состояние выбора живёт
+              // здесь (unionCardId) — граф лишь сообщает клики, подсветка
+              // супругов/детей читает selectedFamily как раньше.
+              selectedFamily={unionCardId}
+              onUnionSelect={handleUnionSelect}
               theme={settings.theme}
             />
           </div>
+          {/* key = id семьи: при переключении союза карточка перемонтируется —
+              черновики не текут между союзами. Семья исчезла (внешняя
+              мутация) → unionCardFamily null, карточка тихо не рендерится. */}
+          {unionCardFamily && (
+            <UnionCard
+              key={unionCardFamily.id}
+              tree={tree}
+              family={unionCardFamily}
+              onMutated={reloadTree}
+              onClose={() => setUnionCardId(null)}
+              // Кнопка супруга: активным становится блок персоны → карточка
+              // союза закрывается (правило владельца 26.12: правая панель одна)
+              onOpenPerson={(id) => {
+                setUnionCardId(null)
+                setSelectedId(id)
+              }}
+            />
+          )}
           <PersonDrawer
             tree={tree}
             person={selectedPerson}

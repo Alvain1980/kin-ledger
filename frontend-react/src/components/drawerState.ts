@@ -11,6 +11,9 @@ import type {
   Person,
   TreeResponse,
 } from '../api/types'
+// Тип-импорт (стирается при strip-types): рантайм-зависимости от i18n нет —
+// модуль остаётся чистым для node-юнит-тестов.
+import type { MessageKey } from '../i18n'
 import { computeGenerationRows } from '../layout/generations.ts'
 
 /** live-save debounce, мс (legacy SAVE_DEBOUNCE_MS = 500). */
@@ -367,3 +370,91 @@ export function spouseCandidates(
     (a, b) => a.name.localeCompare(b.name, 'ru') || a.id.localeCompare(b.id),
   )
 }
+
+/**
+ * Строка буфера обмена для кнопки «копировать» у person_id (бейдж
+ * PersonIdBadge в PersonDrawer + PersonFeed): РОВНО формат
+ * `"person_id": "<значение>"` — двойные кавычки вокруг ключа и значения,
+ * запятая-пробел между, без фигурных скобок. Чистая функция — покрыта
+ * tests/copyPersonId_test.mjs (node strip-types).
+ */
+export function formatPersonIdCopy(personId: string): string {
+  return `"person_id": "${personId}"`
+}
+
+// ---------- Союзы/браки: черновик периода + персонные номера (дельта 26.12.2026) ----------
+// Хелперы общие для PersonDrawer («Союзы и браки») и боковой карточки союза
+// UnionCard (фича 26.12: клик по union-узлу графа открывает карточку союза).
+
+/** Черновик периода союза: даты/причина/note как свободный текст (ТЗ 18.12);
+ *  marriage_order_a/_b — строки числовых полей (фича 26.12; '' — не задан):
+ *  ПЕРСОННЫЕ номера брака для партнёров a и b РАЗДЕЛЬНО (у супругов могут
+ *  различаться — требование владельца 26.12.2026). */
+export type UnionDraft = {
+  marriage_date: string
+  end_date: string
+  end_reason: string
+  note: string
+  marriage_order_a: string
+  marriage_order_b: string
+}
+
+/** Персонный номер брака → строка черновика (null → '' — «неизвестен»). */
+export const orderToStr = (v: number | null | undefined): string =>
+  v == null ? '' : String(v)
+
+/** Черновик из текущих значений семьи (базис сравнения / сброс правок). */
+export function unionDraftFrom(f: Family): UnionDraft {
+  return {
+    marriage_date: f.marriage_date,
+    end_date: f.end_date,
+    end_reason: f.end_reason,
+    note: f.note,
+    marriage_order_a: orderToStr(f.marriage_order_a),
+    marriage_order_b: orderToStr(f.marriage_order_b),
+  }
+}
+
+/** Черновой персонный номер отличается от сохранённого (пустая строка =
+ *  «без изменений»: сброс в «неизвестен» через API не поддерживается —
+ *  PATCH None-поля не трогает). Поля a и b проверяются НЕЗАВИСИМО. */
+export const orderDirty = (d: UnionDraft, f: Family): boolean => {
+  const va = d.marriage_order_a.trim()
+  const vb = d.marriage_order_b.trim()
+  return (
+    (va !== '' && va !== orderToStr(f.marriage_order_a)) ||
+    (vb !== '' && vb !== orderToStr(f.marriage_order_b))
+  )
+}
+
+/** Черновик союза отличается от сохранённых значений (dirty-кнопка «Сохранить»
+ *  и проверка несохранённых правок при закрытии). */
+export function unionDirty(d: UnionDraft, f: Family): boolean {
+  return (
+    d.marriage_date !== f.marriage_date ||
+    d.end_date !== f.end_date ||
+    d.end_reason !== f.end_reason ||
+    d.note !== f.note ||
+    orderDirty(d, f)
+  )
+}
+
+/** Разбор персонного номера брака из строки черновика:
+ *  '' — «без изменений» (value null, invalid false — PATCH-поле не шлём);
+ *  «целое ≥ 1» — value = число; иначе invalid true (тост
+ *  drawer.marriageOrderInvalid, PATCH не отправляется). */
+export function parseMarriageOrder(raw: string): { value: number | null; invalid: boolean } {
+  const trimmed = raw.trim()
+  if (trimmed === '') return { value: null, invalid: false }
+  const num = Number(trimmed)
+  if (!Number.isInteger(num) || num < 1) return { value: null, invalid: true }
+  return { value: num, invalid: false }
+}
+
+/** Опции select «Причина окончания» (единый список для PersonDrawer и UnionCard). */
+export const END_REASONS: Array<{ value: Family['end_reason']; labelKey: MessageKey }> = [
+  { value: '', labelKey: 'drawer.endReasonPeriod' },
+  { value: 'divorce', labelKey: 'drawer.endReasonDivorce' },
+  { value: 'death', labelKey: 'drawer.endReasonDeath' },
+  { value: 'other', labelKey: 'drawer.endReasonOther' },
+]

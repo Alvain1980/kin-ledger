@@ -149,8 +149,9 @@ def test_rest(client: httpx.Client) -> None:
     ok = r.status_code == 200 and r.json().get("status") == "ok" and r.json().get("people_count") == 14
     check("health", ok, f"status={r.status_code} body={r.text[:200]}")
 
-    # 3. tree: демо-семья (14 человек в БД; в дереве 13 — изолированный
-    #    Смирнов Фёдор Игнатьевич исключён, 6 пар, 11 рёбер, gen 0–3 —
+    # 3. tree: демо-семья (14 человек в БД; в массиве people 13 — изолированный
+    #    Смирнов Фёдор Игнатьевич исключён из дерева, но входит в stats.people_count
+    #    с 26.12.2026 — решение владельца; 6 пар, 11 рёбер, gen 0–3 —
     #    спецификация familytree/seed.py)
     r = client.get("/api/tree")
     tree = r.json() if r.status_code == 200 else {}
@@ -159,7 +160,7 @@ def test_rest(client: httpx.Client) -> None:
         r.status_code == 200
         and tree.get("family_name") == "Ивановы — Кузнецовы"
         and len(people) == 13
-        and tree.get("stats", {}).get("people_count") == 13
+        and tree.get("stats", {}).get("people_count") == 14
         and tree.get("stats", {}).get("generations") == 4
         and len(tree.get("parent_child", [])) == 11
         and len(tree.get("families", [])) == 6

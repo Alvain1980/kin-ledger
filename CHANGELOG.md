@@ -9,6 +9,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Кнопка «+ Ребёнок» на карточке союза** (26.12.2026): в header-actions
+  UnionCard (режим просмотра) создаёт ребёнка ЭТОГО союза — POST /api/people
+  с `parent_ids=[a, b]` и `tree_id` текущего дерева; имя-заглушка
+  «Новый родственник» — конвенция `drawerState.relativePayloads` (заглушки —
+  данные, не локализация); после успеха карточка союза закрывается ДО
+  перезапроса дерева (правило «одна правая панель»), дровер открывается на
+  ребёнке, тост `unionCard.childAdded`; busy-guard — state (`disabled`) +
+  синхронный ref (`pendingRef`): синхронный двойной диспатч в один тик больше
+  не создаёт двух персон (qa 26.12 A3). Тот же ref-гард зеркален в
+  PersonDrawer.handleAddRelative («+ Родитель/+ Супруг/+ Ребёнок» — там
+  гарда не было вовсе).
+- **Union side card from graph click + splitter** (26.12.2026): clicking a
+  union (marriage) node in the family tree graph now opens a side card for
+  that union (`frontend-react/src/components/UnionCard.tsx`) — spouse names
+  (buttons opening the person drawer), marriage/end dates, end reason,
+  per-spouse marriage order numbers and a note. Edit mode saves via PATCH
+  `/api/families/{id}` with ONLY changed fields (the project's PATCH
+  semantics); integer >= 1 validation for the order numbers toasts
+  `drawer.marriageOrderInvalid`; the Save button stays disabled while values
+  are equal. Re-clicking the same node closes the card, another node switches
+  to it; the spouse/children highlight (20.12.2026) works as before. Between
+  the graph and the card sits a draggable splitter (280–720 px, keyboard
+  arrows ±16 px, width persisted in localStorage as
+  `familytree.union-card-width`); when the card opens the graph refits to the
+  new viewport (ResizeObserver → the existing fitView, gated so the
+  PersonDrawer behaviour D2 is untouched). On mobile the card is a
+  full-screen sheet (M2 pattern). Shared union helpers (`unionDraftFrom`,
+  `unionDirty`, `orderDirty`, `parseMarriageOrder`, `END_REASONS`) moved to
+  `drawerState.ts` and are covered by `drawer_test.mjs` (T12, 64/64 PASS);
+  i18n keys `unionCard.title`/`unionCard.resize` added to ru/en. API
+  unchanged; version NOT bumped.
+
 - **Frontend auto-refresh on external changes** (26.12.2026): the UI no longer
   needs a manual page reload to see data changed through REST or MCP by another
   client. New endpoint `GET /api/revision` returns a monotonic integer signature
@@ -22,6 +54,108 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the MCP supervisor). New frontend module `frontend-react/src/api/revision.ts`
   (+ `tests/revision_test.mjs`, pure comparison logic); backend tests in
   `tests/test_revision.py`. Version NOT bumped.
+
+- **person_id badge with copy-to-clipboard** (26.12.2026): the person card
+  header (PersonFeed) and the very top of the PersonDrawer panel now show the
+  full person UUID in monospace with a copy button (shared `PersonIdBadge`).
+  The clipboard receives exactly `"person_id": "<value>"` (double quotes
+  around key and value, comma+space, no braces). Copying goes through
+  `frontend-react/src/clipboard.ts` (navigator.clipboard.writeText with a
+  textarea/execCommand fallback); the «Скопировано» feedback lasts ~1.5 s,
+  its timer is cleared on unmount and the feedback resets when the selected
+  person changes. New `tests/copyPersonId_test.mjs` asserts the exact buffer
+  format; i18n keys `common.copy`/`common.copied` in ru/en.
+
+- **Marriage editor: dates + per-person order numbers** (26.12.2026): the
+  «Союзы и браки» section of PersonDrawer edits `marriage_date`/`end_date`
+  (free text) and per-person marriage order numbers — `marriage_order_a` /
+  `marriage_order_b` (integer >= 1 each; null/absent = unknown): the ordinal
+  is set for EVERY person of the union separately — one spouse's 1st marriage,
+  the other's 3rd. Backend: `families.marriage_order_a`/`_b` columns
+  (idempotent migration `_ensure_family_marriage_orders`; an older single
+  `marriage_order` column from previous builds is renamed to `_a`),
+  `FamilyCreate`/`FamilyUpdate`/`FamilyPair` models, POST/PATCH families
+  routes (explicit 0 or negative → 400 naming the field; unset/null in PATCH
+  leaves each field untouched, independently), MCP parity
+  (`add_family`/`update_family` + supervisor proxy). Frontend: `Family` type +
+  drawer editor with TWO numeric inputs — own order and spouse's order (labels
+  carry the person names from family data via the `{name}` placeholder) —
+  wired to `PATCH /api/families/{id}`; i18n keys `drawer.marriageOrderFor`,
+  `drawer.marriageOrderPh`, `drawer.marriageOrderInvalid` in ru/en. Tests:
+  `tests/test_families_rest.py` (round-trip of both fields, unset/null
+  behaviour per field, invalid 400 for each field) and
+  `tests/test_families_mcp.py`.
+
+- **F5 hotkey forces a frontend refresh** (26.12.2026): in the pywebview
+  desktop window F5 is not bound to a native page reload, and direct SQL
+  edits (outside the backend) do not bump the revision counter, so the
+  auto-refresh never notices them. F5 now runs the same triplet as a polling
+  hit — tree (graph), notes and tree list — with a confirmation toast
+  (`app.refreshed` in ru/en); `preventDefault` replaces the browser's native
+  reload with the in-app one (view and selection survive), while modifier
+  combinations (Ctrl+F5 hard reload) stay native.
+
+- **Ответы MCP-муитаций дополняются трейлером пост-чтения** (26.12.2026):
+  успешные мутационные вызовы через supervisor (`familytree_mcp/mcp_supervisor.py`)
+  получают в конец блок `--- post-read (revision N) ---`: пост-чтение изменённой
+  сущности через существующие read-тулы (персоны → `get_person`, заметки дерева
+  → `get_tree_notes`; семейным тулам честная пометка, что read-тулы семьи нет) и
+  текущий счётчик ревизии — доказательство, что UI перерисуется поллингом за ≤5с.
+  Формат ответа мутации не меняется; при ошибке мутации ответ возвращается как
+  есть (пост-чтение и revision при провале НЕ вызываются), а сбой пост-чтения
+  или revision ответ не ломает — только пометка в трейлере. Признак успеха
+  структурный: isError=False плюс отсутствие JSON-ключа "error" (бэкенд
+  логику ошибки отдаёт обычным ответом). Тесты:
+  `tests/test_mcp_supervisor_trailer.py` (82 теста: формат, ветки ошибок,
+  типо-зависимый маппинг связей (parent_child → ребёнок, spouse → партнёр),
+  UUID из ответа мутации для person-тулов, ветки разбора revision).
+  Трейлер покрывает ВСЕ 18 мутационных тулов (директива без исключений):
+  bio-блоки — add/update пост-читают карточку персоны (person_id из
+  аргументов/ответа), delete — честная пометка (ответ бэкенда не содержит
+  person_id); `update_ui_settings` — пометка «post-read не нужен: ответ
+  уже содержит полный набор настроек».
+
+### Changed
+
+- **Single right-hand panel: person card and union card are mutually
+  exclusive** (26.12.2026): clicking a union node in the graph now closes the
+  person drawer, and clicking a person node closes the union card (the spouse
+  button inside the union card closes it too): the right-hand side shows
+  exactly one panel — the one of the active block (owner's rule 26.12).
+  Accompanying ResizeObserver guard rule 4: the tail of the neighbouring
+  column's width animation after a presence toggle (drawer exit, 280ms) no
+  longer refits the graph — within the `ANIM_TAIL_MS` (400ms) window after a
+  toggle the owner's zoom is preserved on person→union (qa 26.12: before the
+  fix the zoom reset to fit on every animation frame).
+
+### Fixed
+
+- **Масштаб графа больше не слетает при data-перерисовках** (26.12.2026):
+  render-эффект MermaidGraph звал безусловный `fitView()` после каждого
+  `mermaid.render` — любой live-save PersonDrawer (debounce 500 мс), поллинг
+  ревизии и F5 сбрасывали зум/пан владельца. Правило: fit принадлежит только
+  первому рендеру, смене дерева (`viewEstablishedRef`/`lastTreeIdRef`),
+  явной кнопке «Вписать» и layout-рефитам RO-гарда; любая пользовательская
+  зум/пан-операция (колесо, +/−, пан-драг, «100%», прыжок поиска) помечает
+  вид «своим» — он переживает live-save, поллинг и F5 бит-в-бит (qa 26.12:
+  три правки поля, F5 и внешний POST при scale 0.500001).
+- **NULL в TEXT-колонках people больше не роняет GET /api/tree** (26.12.2026):
+  латентный баг — старая схема допускала NULL в колонках, которые pydantic-
+  модель Person объявляет str, и один ряд с NULL давал 500 на всём дереве.
+  Штатный путь бэкенда всегда пишет '', но прямой SQL/импорт NULL создать мог.
+  Защита на уровне БД: NOT NULL в схеме + миграция `_ensure_people_not_null`
+  (backfill NULL→'' и rebuild таблицы для старых БД); прямой INSERT/UPDATE с
+  NULL в этих колонках теперь падает с IntegrityError. Строгий тест:
+  tests/test_people_not_null.py.
+- **stats.people_count включает изолированных людей** (26.12.2026, решение
+  владельца): человек без рёбер всё равно человек дерева — его видят в ленте
+  «Данные», и шапка «N чел.» больше не скрывает таких.
+- **Parity MCP-supervisor'а: `update_media` принимает `rotation`**
+  (26.12.2026): у бэкенд-тула есть параметр ручного поворота фото (кратные
+  90; отрицательные нормализуются бэкендом в [0, 360)), в сигнатуре
+  supervisor'а его не было — pre-existing расхождение REST↔MCP. Параметр
+  проксируется в бэкенд (None — не трогать), тесты: проксирование rotation
+  и «None-поля не попадают в args».
 
 ## [0.3.1] - 2026-12-25
 

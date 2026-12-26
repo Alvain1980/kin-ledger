@@ -101,7 +101,9 @@ manually; to re-seed later: `python -m familytree.seed --reset`.
 
 - **Graph** — mermaid rendering with a generations layout, pan/zoom, anchor on
   the current person, family and relationship highlighting, and path search
-  between two people.
+  between two people; clicking a marriage (union) node opens a side card for
+  the union (spouse names link to the person drawer; a splitter between the
+  graph and the card resizes it).
 - **Data** — feeds of people and families/unions; each person has a biography
   of categorized blocks, relatives, and a media archive (photos, video,
   document scans) with rotation and fullscreen viewing.

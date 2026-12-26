@@ -23,27 +23,34 @@ import { isImageDoc, isInlinePdf, resolveMediaUrl } from '../api/media'
 import { defaultStorage, loadViewed, markViewed, shiftIndex, initialRotation, normalizeRotation, setSessionRotation } from '../mediaNav'
 import BioBlocks from './BioBlocks'
 import ConfirmDialog from './ConfirmDialog'
+import PersonIdBadge from './PersonIdBadge'
 import {
   collectDiff,
   currentParentId,
+  END_REASONS,
   findSpouseId,
   joinNameFields,
   normalizeGender,
+  orderToStr,
   parentCandidates,
   parentChangeAction,
   parentOptions,
-  photoFilter,
+  parseMarriageOrder,
   personName,
+  photoFilter,
   relativePayloads,
   SAVE_DEBOUNCE_MS,
   spouseCandidates,
   trimFields,
+  unionDraftFrom,
+  unionDirty,
   type DrawerFields,
   type ParentRole,
   type RelativeType,
+  type UnionDraft,
 } from './drawerState'
 import { errMessage, showToast } from './Toasts'
-import { useLang, kindTitle, type MessageKey } from '../i18n'
+import { useLang, kindTitle } from '../i18n'
 import { ViewerImageStage } from './ViewerImageStage'
 
 const SVG_PROPS = {
@@ -333,15 +340,9 @@ const EMPTY_FIELDS: DrawerFields = {
   gender: null,
 }
 
-/** Черновик периода союза: даты/причина/note как свободный текст (ТЗ 18.12). */
-type UnionDraft = { marriage_date: string; end_date: string; end_reason: string; note: string }
-
-const END_REASONS: Array<{ value: Family['end_reason']; labelKey: MessageKey }> = [
-  { value: '', labelKey: 'drawer.endReasonPeriod' },
-  { value: 'divorce', labelKey: 'drawer.endReasonDivorce' },
-  { value: 'death', labelKey: 'drawer.endReasonDeath' },
-  { value: 'other', labelKey: 'drawer.endReasonOther' },
-]
+// UnionDraft / orderToStr / orderDirty / END_REASONS — общие хелперы в
+// drawerState.ts (дельта 26.12.2026: те же хелперы использует боковая
+// карточка союза UnionCard).
 
 function toFields(p: PersonWithMedia): DrawerFields {
   return {
@@ -814,11 +815,21 @@ export default function PersonDrawer({
 
   // ---------- родственники (POST /api/people) ----------
 
+  // Синхронный гард реентри (зеркало UnionCard.pendingRef, qa 26.12 A3):
+  // state-гарда здесь нет вовсе, и два клика по «+ Родитель/+ Супруг/
+  // + Ребёнок», диспатченных синхронно в один тик, создают две персоны.
+  const addingRelativeRef = useRef(false)
+
   const handleAddRelative = (type: RelativeType) => {
     if (!person) return
+    if (addingRelativeRef.current) return
     const treeNow = treeRef.current
     const payload = relativePayloads(type, person.id, findSpouseId(person.id, treeNow.families))
     if (!payload) return
+    // Флаг ставится ПОСЛЕ проверки payload: null-payload (сейчас недостижим —
+    // RelativeType юнион из трёх литералов) не должен залипать рефом
+    // (ревью 26.12 advisory 1).
+    addingRelativeRef.current = true
     // Новый родственник обязан попасть в ТО ЖЕ дерево, что и редактируемая
     // персона: без tree_id бэк засадил его в первое дерево по умолчанию
     // (макро-уровень «одна БД → много деревьев»).
@@ -840,6 +851,8 @@ export default function PersonDrawer({
         }
       } catch (err) {
         showToast(errMessage(err), 'error')
+      } finally {
+        addingRelativeRef.current = false
       }
     })()
   }
@@ -849,13 +862,7 @@ export default function PersonDrawer({
   // ---------- союзы/браки (PATCH/DELETE /api/families/{id}, POST …/families) ----------
 
   /** Черновик семьи: локальные правки или текущие значения из дерева. */
-  const unionDraftFor = (f: Family): UnionDraft =>
-    unionDrafts[f.id] ?? {
-      marriage_date: f.marriage_date,
-      end_date: f.end_date,
-      end_reason: f.end_reason,
-      note: f.note,
-    }
+  const unionDraftFor = (f: Family): UnionDraft => unionDrafts[f.id] ?? unionDraftFrom(f)
 
   const setUnionField = (f: Family, key: keyof UnionDraft, value: string) => {
     setUnionDrafts((prev) => ({ ...prev, [f.id]: { ...unionDraftFor(f), [key]: value } }))
@@ -872,6 +879,21 @@ export default function PersonDrawer({
       patch.end_reason = d.end_reason as Family['end_reason']
     }
     if (d.note !== f.note) patch.note = d.note
+    // Персонные номера: валидация «целое ≥ 1» и PATCH — для каждого поля
+    // независимо (тост при невалидном значении любого из полей).
+    for (const key of ['marriage_order_a', 'marriage_order_b'] as const) {
+      const saved = key === 'marriage_order_a' ? f.marriage_order_a : f.marriage_order_b
+      if (d[key] !== orderToStr(saved)) {
+        const { value, invalid } = parseMarriageOrder(d[key])
+        if (invalid) {
+          showToast(t('drawer.marriageOrderInvalid'), 'error')
+          return
+        }
+        if (value !== null) patch[key] = value
+        // Пустая строка: сброс в «неизвестен» через API не поддерживается
+        // (PATCH None-поля не трогает) — поле остаётся без изменений.
+      }
+    }
     if (Object.keys(patch).length === 0) return
     void (async () => {
       try {
@@ -917,12 +939,7 @@ export default function PersonDrawer({
   const unionDraftDirty = (f: Family): boolean => {
     const d = unionDrafts[f.id]
     if (!d) return false
-    return (
-      d.marriage_date !== f.marriage_date ||
-      d.end_date !== f.end_date ||
-      d.end_reason !== f.end_reason ||
-      d.note !== f.note
-    )
+    return unionDirty(d, f)
   }
 
   /** Есть ли несохранённые изменения: дифф полей персоны (черновик debounce
@@ -1181,6 +1198,10 @@ export default function PersonDrawer({
         </div>
 
         <div className="drawer-body">
+          {/* Фича «копировать id»: person_id в самом верху панели — над
+              аватаром и полями ФИО. Видна и в просмотре, и в правке (копирование
+              из буфера — не мутация дерева). */}
+          <PersonIdBadge personId={shown.id} />
           <div className="avatar-section">
             <div className={showPhoto ? 'avatar-preview has-photo' : 'avatar-preview'}>
               {showPhoto ? (
@@ -1404,11 +1425,7 @@ export default function PersonDrawer({
                 const curId = person?.id ?? ''
                 const partnerId = f.a === curId ? f.b : f.a
                 const d = unionDraftFor(f)
-                const dirty =
-                  d.marriage_date !== f.marriage_date ||
-                  d.end_date !== f.end_date ||
-                  d.end_reason !== f.end_reason ||
-                  d.note !== f.note
+                const dirty = unionDirty(d, f)
                 return (
                   <div key={f.id} className="union-row">
                     {/* D1 п.2: в просмотре — имя партнёра и даты, контролы
@@ -1427,8 +1444,9 @@ export default function PersonDrawer({
                         </div>
                         <div className="field-row">
                           <div className="field">
-                            <label>{t('drawer.marriageDate')}</label>
+                            <label htmlFor={`drawer-union-${f.id}-marriage-date`}>{t('drawer.marriageDate')}</label>
                             <input
+                              id={`drawer-union-${f.id}-marriage-date`}
                               className="input"
                               type="text"
                               placeholder={t('drawer.marriageDatePh')}
@@ -1437,8 +1455,9 @@ export default function PersonDrawer({
                             />
                           </div>
                           <div className="field">
-                            <label>{t('drawer.endDate')}</label>
+                            <label htmlFor={`drawer-union-${f.id}-end-date`}>{t('drawer.endDate')}</label>
                             <input
+                              id={`drawer-union-${f.id}-end-date`}
                               className="input"
                               type="text"
                               placeholder={t('drawer.endDatePh')}
@@ -1447,8 +1466,9 @@ export default function PersonDrawer({
                             />
                           </div>
                           <div className="field">
-                            <label>{t('drawer.endReason')}</label>
+                            <label htmlFor={`drawer-union-${f.id}-end-reason`}>{t('drawer.endReason')}</label>
                             <select
+                              id={`drawer-union-${f.id}-end-reason`}
                               className="input"
                               value={d.end_reason}
                               onChange={(e) => setUnionField(f, 'end_reason', e.target.value)}
@@ -1460,10 +1480,49 @@ export default function PersonDrawer({
                               ))}
                             </select>
                           </div>
+                          {/* Персонные номера брака: ДВА поля — для партнёра a
+                              и для партнёра b; лейбл несёт имя человека из
+                              данных семьи (t() с плейсхолдером {name}), так
+                              однозначно видно, ЧЕЙ это номер. */}
+                          <div className="field">
+                            <label htmlFor={`drawer-union-${f.id}-order-a`}>
+                              {t('drawer.marriageOrderFor', { name: personName(tree, f.a) })}
+                            </label>
+                            <input
+                              id={`drawer-union-${f.id}-order-a`}
+                              className="input"
+                              type="number"
+                              min={1}
+                              step={1}
+                              placeholder={t('drawer.marriageOrderPh')}
+                              value={d.marriage_order_a}
+                              onChange={(e) =>
+                                setUnionField(f, 'marriage_order_a', e.target.value)
+                              }
+                            />
+                          </div>
+                          <div className="field">
+                            <label htmlFor={`drawer-union-${f.id}-order-b`}>
+                              {t('drawer.marriageOrderFor', { name: personName(tree, f.b) })}
+                            </label>
+                            <input
+                              id={`drawer-union-${f.id}-order-b`}
+                              className="input"
+                              type="number"
+                              min={1}
+                              step={1}
+                              placeholder={t('drawer.marriageOrderPh')}
+                              value={d.marriage_order_b}
+                              onChange={(e) =>
+                                setUnionField(f, 'marriage_order_b', e.target.value)
+                              }
+                            />
+                          </div>
                         </div>
                         <div className="field">
-                          <label>{t('drawer.note')}</label>
+                          <label htmlFor={`drawer-union-${f.id}-note`}>{t('drawer.note')}</label>
                           <input
+                            id={`drawer-union-${f.id}-note`}
                             className="input"
                             type="text"
                             placeholder={t('drawer.notePh')}
@@ -1502,8 +1561,9 @@ export default function PersonDrawer({
             {/* D1 п.2: привязка супруга — мутация, только в режиме правки. */}
             {editing && spouseLinkCands.length > 0 && (
               <div className="field">
-                <label>{t('drawer.attachSpouse')}</label>
+                <label htmlFor="drawer-union-attach-spouse">{t('drawer.attachSpouse')}</label>
                 <select
+                  id="drawer-union-attach-spouse"
                   className="input"
                   value=""
                   onChange={(e) => handleLinkSpouse(e.target.value)}

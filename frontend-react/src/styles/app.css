@@ -161,6 +161,135 @@ body {
   flex-direction: column;
 }
 
+/* Боковая карточка союза + сплиттер (решение владельца 26.12.2026): клик по
+   union-узлу графа ОТКРЫВАЕТ UnionCard — колонку раскладки .graph-layout (как
+   PersonDrawer на десктопе: граф сжимается под карточку, а не накрывается ею).
+   Сплиттер слева (паттерн .data-resizer: ручка col-resize, грип ::after,
+   hover/active/focus-visible); ширина карточки — inline-style из состояния
+   (localStorage 'familytree.union-card-width', clamp 280–720 px), поэтому
+   transition по ширине НЕ ставим (lag при drag). Мобильный full-screen sheet
+   (M2-паттерн) — в @media max-width:767px ниже. */
+.graph-splitter {
+  flex: 0 0 6px;
+  cursor: col-resize;
+  position: relative;
+  background: transparent;
+  touch-action: none;
+  transition: background-color 150ms ease;
+}
+
+.graph-splitter::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 2px;
+  height: 28px;
+  border-radius: 2px;
+  background: var(--line-strong);
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+
+.graph-splitter:hover,
+.graph-splitter--active {
+  background: var(--well);
+}
+
+.graph-splitter:hover::after,
+.graph-splitter--active::after {
+  opacity: 1;
+}
+
+.graph-splitter:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.union-card {
+  display: flex;
+  flex-direction: row; /* сплиттер слева, контент справа */
+  min-width: 0;
+  background: var(--panel);
+  border-left: 1px solid var(--line-strong);
+}
+
+.union-card-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.union-card-header {
+  padding: 18px 20px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.union-card-title {
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.4px;
+}
+
+.union-card-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.union-card-edit-btn {
+  white-space: nowrap;
+}
+
+.union-card-child-btn {
+  white-space: nowrap;
+}
+
+/* Имена супругов: ghost-кнопки, открывающие дровер персоны (существующий путь
+   App onOpenPerson). Ellipsis — имя может быть длинным. */
+.union-card-spouses {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 12px 20px 0;
+  flex-wrap: wrap;
+}
+
+.union-spouse-btn {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.union-spouse-sep {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.union-card-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 14px 20px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.union-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 4px;
+}
+
 /* Контейнер графа: прокручиваемый, непрозрачный background-color. Текстура
    живёт в ::before у .mermaid-viewport (см. ниже) — фикс ревью 21.12.2026
    (M1/M2): abs-слой с inset:0 на самом скроллере покрывал ровно один вьюпорт
@@ -2232,6 +2361,58 @@ body {
   background: var(--well);
 }
 
+/* ===== PersonIdBadge — бейдж person_id + кнопка копирования =====
+   Общий для PersonDrawer (первая строка тела панели, над аватаром/полями)
+   и PersonFeed (шапка карточки, под именем). Компонент — PersonIdBadge.tsx. */
+
+.person-id-badge {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+/* В шапке ленты бейдж идёт под именем/сабтайтлом — нужен own-отступ
+   (в drawer-теле отступ даёт gap .drawer-body). */
+.feed-header-text .person-id-badge {
+  margin-top: 6px;
+}
+
+/* Полный UUID моноширинным (стек как у токена в настройках); перенос по
+   символам, чтобы id не уезжал за край узкой колонки. */
+.person-id-value {
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-size: 11px;
+  color: var(--muted);
+  background: var(--well);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 2px 6px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Кнопка копирования — компактный паттерн .btn-outline (подпись меняется
+   на «Скопировано» на ~1.5 с после успешного копирования). */
+.person-id-copy {
+  flex-shrink: 0;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--line-strong);
+  background: var(--panel);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 160ms ease;
+}
+
+.person-id-copy:hover {
+  border-color: var(--ink);
+}
+
 /* ===== PersonFeed — персональная лента человека ===== */
 
 /* Шапка: аватар + имя + кнопка редактирования. Прибита к верху при скролле. */
@@ -2619,6 +2800,24 @@ button.feed-rel-chip:hover {
      складываются вертикально (план M2). */
   .field-row {
     grid-template-columns: 1fr;
+  }
+
+  /* Карточка союза (26.12.2026): full-screen sheet (M2-паттерн, как .drawer);
+     inline-ширина из состояния перекрывается !important; сплиттер скрыт.
+     z-index ниже drawer'а (40): клик по имени супруга на мобильном открывает
+     дровер ПОВЕРХ карточки союза. */
+  .union-card {
+    position: fixed;
+    inset: 0;
+    width: 100vw !important;
+    max-width: 100vw;
+    height: 100dvh;
+    border: none;
+    z-index: 35;
+  }
+
+  .graph-splitter {
+    display: none;
   }
 }
 

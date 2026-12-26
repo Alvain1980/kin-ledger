@@ -27,17 +27,17 @@ CREATE TABLE IF NOT EXISTS trees(
 
 CREATE TABLE IF NOT EXISTS people(
     id TEXT PRIMARY KEY,
-    name TEXT DEFAULT '',
-    role TEXT DEFAULT '',
-    years TEXT DEFAULT '',
-    bio TEXT DEFAULT '',
+    name TEXT NOT NULL DEFAULT '',
+    role TEXT NOT NULL DEFAULT '',
+    years TEXT NOT NULL DEFAULT '',
+    bio TEXT NOT NULL DEFAULT '',
     gender TEXT,
     photo TEXT,
-    photo_alt TEXT DEFAULT '',
-    last_name TEXT DEFAULT '',
-    first_name TEXT DEFAULT '',
-    middle_name TEXT DEFAULT '',
-    name_note TEXT DEFAULT '',
+    photo_alt TEXT NOT NULL DEFAULT '',
+    last_name TEXT NOT NULL DEFAULT '',
+    first_name TEXT NOT NULL DEFAULT '',
+    middle_name TEXT NOT NULL DEFAULT '',
+    name_note TEXT NOT NULL DEFAULT '',
     tree_id TEXT,
     created_at TEXT,
     updated_at TEXT
@@ -58,6 +58,8 @@ CREATE TABLE IF NOT EXISTS families(
     end_date TEXT DEFAULT '',
     end_reason TEXT DEFAULT '' CHECK(end_reason IN ('','divorce','death','other')),
     note TEXT DEFAULT '',
+    marriage_order_a INTEGER,
+    marriage_order_b INTEGER,
     tree_id TEXT,
     created_at TEXT,
     updated_at TEXT,
@@ -100,6 +102,14 @@ PEOPLE_FIELDS = (
 # «Фамилия Имя Отчество (note)», пересобираемая при каждой записи
 # (см. _resolve_person_write).
 NAME_PART_FIELDS = ("last_name", "first_name", "middle_name", "name_note")
+# TEXT-колонки people, которые pydantic-модель Person объявляет str (не
+# Optional): NULL в них ронял GET /api/tree в 500 (латентный баг, qa
+# 26.12.2026). С 26.12.2026 защищены NOT NULL'ом в схеме и миграцией
+# _ensure_people_not_null (backfill NULL→'' + rebuild для старых БД).
+PEOPLE_NOT_NULL_COLS = (
+    "name", "role", "years", "bio", "photo_alt",
+    "last_name", "first_name", "middle_name", "name_note",
+)
 
 
 def _resolve_person_write(
@@ -290,8 +300,10 @@ def init_db() -> None:
         _migrate_tree_notes(conn)
         _migrate_bio_blocks(conn)
         _migrate_families(conn)
+        _ensure_family_marriage_orders(conn)
         _migrate_media_rotation(conn)
         _migrate_people_names(conn)
+        _ensure_people_not_null(conn)
         # индекс создаём после миграции: у старой БД колонки tree_id ещё нет
         conn.execute("CREATE INDEX IF NOT EXISTS idx_people_tree ON people(tree_id)")
 
@@ -412,6 +424,33 @@ def _ensure_family_note(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE families ADD COLUMN note TEXT DEFAULT ''")
 
 
+def _ensure_family_marriage_orders(conn: sqlite3.Connection) -> None:
+    """Персонные порядковые номера брака: marriage_order_a/_b (ALTER, идемпотентно).
+
+    Требование владельца 26.12.2026: номер брака задаётся для КАЖДОГО человека
+    в связи — для одного супруга это 1-й брак, для другого 3-й. Три варианта
+    старой БД (PRAGMA table_info — источник истины):
+    - нет ни одной из колонок (БД до фичи «браки») → добавить обе;
+    - есть старая ОДНА колонка `marriage_order` (её могла добавить EXE-сборка
+      16:38 на чью-то БД) → RENAME COLUMN в `marriage_order_a` (значение
+      относилось к паре целиком; приписываем person_a — первому партнёру
+      нормализованной пары), затем добавить `marriage_order_b`;
+    - уже есть обе — no-op.
+    NULL = «неизвестен», backfill-UPDATE не нужен. Образец _ensure_family_note.
+    """
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(families)")}
+    if "marriage_order" in cols:
+        conn.execute(
+            "ALTER TABLE families RENAME COLUMN marriage_order TO marriage_order_a"
+        )
+        cols.discard("marriage_order")
+        cols.add("marriage_order_a")
+    if "marriage_order_a" not in cols:
+        conn.execute("ALTER TABLE families ADD COLUMN marriage_order_a INTEGER")
+    if "marriage_order_b" not in cols:
+        conn.execute("ALTER TABLE families ADD COLUMN marriage_order_b INTEGER")
+
+
 def _migrate_tree_notes(conn: sqlite3.Connection) -> None:
     """Колонка notes для БД, созданных до фичи «Заметки» (ALTER, идемпотентно).
 
@@ -474,6 +513,83 @@ def _migrate_people_names(conn: sqlite3.Connection) -> None:
                 f"first={parsed['first_name']!r} middle={parsed['middle_name']!r} "
                 f"(рекомендуется ручная проверка)"
             )
+
+
+def _ensure_people_not_null(conn: sqlite3.Connection) -> None:
+    """NOT NULL для TEXT-колонок people, объявленных str в модели (26.12.2026).
+
+    Латентный баг (находка qa 26.12.2026): старая схема допускала NULL в этих
+    колонках, а pydantic Person требует str — один ряд с NULL ронял ВЕСЬ
+    GET /api/tree в 500 (ResponseValidationError). Штатный путь бэкенда всегда
+    пишет '', но прямой SQL/импорт/миграция NULL создать могли. Защита на
+    уровне БД: backfill NULL→'' и rebuild таблицы с NOT NULL (sqlite не умеет
+    добавить NOT NULL существующей колонке через ALTER — классические 12 шагов).
+
+    Идемпотентна: источник истины — notnull-флаги PRAGMA table_info.
+    foreign_keys выключается на время rebuild: при ON DROP TABLE people
+    срабатывает неявный DELETE и каскадно уносит parent_child/bio_blocks/
+    media (PRAGMA foreign_keys — no-op внутри транзакции, поэтому выставляем
+    его после commit, до BEGIN rebuild'а). Индекс idx_people_tree теряется
+    вместе со старой таблицей и пересоздаётся в init_db после миграций.
+    """
+    info = {
+        r["name"]: r["notnull"]
+        for r in conn.execute("PRAGMA table_info(people)")
+    }
+    if not info or all(info.get(c) for c in PEOPLE_NOT_NULL_COLS):
+        return
+    # Старой/синтетической БД могли не хватать колонок — доводим до полного
+    # набора (та же конвенция, что у _migrate_people_names/_ensure_family_note):
+    # ФИО-колонки с DEFAULT '', остальные — plain TEXT (NULL в них легален).
+    for col in PEOPLE_NOT_NULL_COLS:
+        if col not in info:
+            conn.execute(f"ALTER TABLE people ADD COLUMN {col} TEXT DEFAULT ''")
+    for col, ddl in (
+        ("gender", "gender TEXT"),
+        ("photo", "photo TEXT"),
+        ("tree_id", "tree_id TEXT"),
+        ("created_at", "created_at TEXT"),
+        ("updated_at", "updated_at TEXT"),
+    ):
+        if col not in info:
+            conn.execute(f"ALTER TABLE people ADD COLUMN {ddl}")
+    conn.commit()  # освободить write-лок: PRAGMA — no-op внутри транзакции
+    conn.execute("PRAGMA foreign_keys=OFF")
+    try:
+        conn.execute("BEGIN")
+        for col in PEOPLE_NOT_NULL_COLS:
+            conn.execute(f"UPDATE people SET {col} = '' WHERE {col} IS NULL")
+        conn.execute(
+            "CREATE TABLE people_new("
+            "id TEXT PRIMARY KEY,"
+            "name TEXT NOT NULL DEFAULT '',"
+            "role TEXT NOT NULL DEFAULT '',"
+            "years TEXT NOT NULL DEFAULT '',"
+            "bio TEXT NOT NULL DEFAULT '',"
+            "gender TEXT,"
+            "photo TEXT,"
+            "photo_alt TEXT NOT NULL DEFAULT '',"
+            "last_name TEXT NOT NULL DEFAULT '',"
+            "first_name TEXT NOT NULL DEFAULT '',"
+            "middle_name TEXT NOT NULL DEFAULT '',"
+            "name_note TEXT NOT NULL DEFAULT '',"
+            "tree_id TEXT,"
+            "created_at TEXT,"
+            "updated_at TEXT)"
+        )
+        cols = (
+            "id, name, role, years, bio, gender, photo, photo_alt,"
+            " last_name, first_name, middle_name, name_note,"
+            " tree_id, created_at, updated_at"
+        )
+        conn.execute(
+            f"INSERT INTO people_new ({cols}) SELECT {cols} FROM people"
+        )
+        conn.execute("DROP TABLE people")
+        conn.execute("ALTER TABLE people_new RENAME TO people")
+        conn.execute("COMMIT")
+    finally:
+        conn.execute("PRAGMA foreign_keys=ON")
 
 
 # ---------------------------------------------------------------- trees
@@ -792,10 +908,16 @@ def add_family(
     end_date: str = "",
     end_reason: str = "",
     note: str = "",
+    marriage_order_a: Optional[int] = None,
+    marriage_order_b: Optional[int] = None,
 ) -> dict[str, Any]:
     """Создать семью (линк пары). Нормализация: person_a < person_b (лекс.).
 
     Идемпотентна по паре (UNIQUE): если семья уже есть — возвращается она.
+    marriage_order_a/marriage_order_b — персонные порядковые номера брака
+    (целое >= 1): для person_a и person_b РАЗДЕЛЬНО (у супругов номер может
+    различаться); None — не задан (NULL = «неизвестен»). Валидация >= 1 — на
+    уровне роутов/тулов. Номера привязаны к СОХРАНЁННОЙ нормализованной паре.
     """
     person_a, person_b = sorted((a, b))
     row = conn.execute(
@@ -812,10 +934,11 @@ def add_family(
     fid = uuid.uuid4().hex
     conn.execute(
         "INSERT INTO families(id, person_a, person_b, marriage_date, end_date,"
-        " end_reason, note, tree_id, created_at, updated_at)"
-        " VALUES(?,?,?,?,?,?,?,?,?,?)",
+        " end_reason, note, marriage_order_a, marriage_order_b, tree_id,"
+        " created_at, updated_at)"
+        " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
         (fid, person_a, person_b, marriage_date, end_date, end_reason, note,
-         tree_id, ts, ts),
+         marriage_order_a, marriage_order_b, tree_id, ts, ts),
     )
     return get_family(conn, fid)  # type: ignore[return-value]
 
@@ -847,8 +970,16 @@ def update_family(
     end_date: Optional[str] = None,
     end_reason: Optional[str] = None,
     note: Optional[str] = None,
+    marriage_order_a: Optional[int] = None,
+    marriage_order_b: Optional[int] = None,
 ) -> Optional[dict[str, Any]]:
-    """Частично обновить семью; None-поля не трогаем (паритет PATCH)."""
+    """Частично обновить семью; None-поля не трогаем (паритет PATCH).
+
+    marriage_order_a/marriage_order_b: явное значение — персонный порядковый
+    номер брака для person_a/person_b соответственно (>= 1, валидация на
+    уровне роутов); None — не трогаем (сброс в «неизвестен» не
+    поддерживается). Поля независимо: null у одного не трогает другой.
+    """
     sets: list[str] = []
     params: list[Any] = []
     if marriage_date is not None:
@@ -863,6 +994,12 @@ def update_family(
     if note is not None:
         sets.append("note = ?")
         params.append(note)
+    if marriage_order_a is not None:
+        sets.append("marriage_order_a = ?")
+        params.append(marriage_order_a)
+    if marriage_order_b is not None:
+        sets.append("marriage_order_b = ?")
+        params.append(marriage_order_b)
     if not sets:
         return get_family(conn, family_id)
     sets.append("updated_at = ?")

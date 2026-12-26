@@ -7,7 +7,13 @@
 // 12: без них слушатели теряются молча), post-process svg-узлов (data-
 // атрибуты + CSS-классы ftCurrent/ftKin/ftUnion из styles/app.css),
 // zoom/pan (drag + кнопки + колёсико), hover-тултип, клавиатурная навигация,
-// тумблер направления TD/LR. Волна 1 UX (20.12.2026): поиск по имени в
+// тумблер направления TD/LR. Боковая карточка союза (решение владельца
+// 26.12.2026): клик по union-узлу ОТКРЫВАЕТ карточку союза (UnionCard) —
+// состояние выбора живёт в App (проп selectedFamily + колбэк onUnionSelect,
+// без дублирования состояния); клик-открытие/закрытие карточки НЕ рефит-ит
+// граф (правило владельца 26.12: зум сохраняется), refit остаётся за drag
+// сплиттера и шириной окна при открытой карточке (гард ResizeObserver ниже).
+// Волна 1 UX (20.12.2026): поиск по имени в
 // тулбаре (прыжок к узлу: центрирование через panRef + ftCurrent-подсветка;
 // drawer авто-не открывается — только явный клик по узлу) и подсветка
 // кратчайшего пути между двумя персонами (Shift/Ctrl+клик по
@@ -52,6 +58,18 @@ interface Props {
   currentId?: string | null
   /** Клик по узлу человека → открыть карточку (тот же путь, что и у списка). */
   onOpenPerson: (uuid: string) => void
+  /**
+   * Выбранная семья (id union-узла U<i>) — боковая карточка союза (решение
+   * владельца 26.12.2026): состояние живёт в App (единый источник, без
+   * дублирования); подсветка супругов/детей читает это значение как раньше.
+   */
+  selectedFamily?: string | null
+  /**
+   * Клик по union-узлу → App переключает боковую карточку союза (повторный
+   * клик по тому же узлу — закрыть; другой узел — переключить). null —
+   * закрыть карточку (клик по узлу персоны: режимы взаимоисключены).
+   */
+  onUnionSelect?: (unionId: string | null) => void
   /** Тема из settings App: 'dark' → mermaid-тема 'dark', иначе 'default'. */
   theme?: 'dark' | 'light'
 }
@@ -65,6 +83,12 @@ const ZOOM_STEP = 0.15
 // «×» — баннер снова появится при следующем падении ниже порога).
 const BANNER_SCALE = 0.40
 const DRAG_THRESHOLD_PX = 4
+// ANIM_TAIL_MS (правило 4, qa 26.12): окно подавления рефита после тогла presence
+// карточки — покрывает exit-анимацию ширины соседней колонки (drawer 370→0, 280ms,
+// app.css): хвост даёт ~17 RO-доставок со стабилизированным presence, без окна
+// fitView() дёргается каждый кадр и сбрасывает зум владельца на переходе
+// person→union. После конца анимации доставок нет, реальные width-смены рефит-ят.
+const ANIM_TAIL_MS = 400
 
 // wrappingWidth: 400 — ДЕФОЛТ mermaid'а это 120 px, и все метки заворачиваются
 // в узкую колонку (имя из двух слов → 5–6 строк → «огромная» плашка при мелком
@@ -106,7 +130,14 @@ const withLayoutOverrides = <T,>(config: T): T => {
   return { ...config, elk: { ...ov } } as T
 }
 
-export default function MermaidGraph({ tree, currentId, onOpenPerson, theme = 'dark' }: Props) {
+export default function MermaidGraph({
+  tree,
+  currentId,
+  onOpenPerson,
+  selectedFamily,
+  onUnionSelect,
+  theme = 'dark',
+}: Props) {
   const { t, tp } = useLang()
   const containerRef = useRef<HTMLDivElement>(null)
   // Печать: LIGHT-копия графа в том же render-эффекте (видна только при
@@ -122,6 +153,21 @@ export default function MermaidGraph({ tree, currentId, onOpenPerson, theme = 'd
   const idCounter = useRef(0)
   // rid последнего main-рендера — для поиска рёбер цепочки по id.
   const ridRef = useRef('')
+  // «Вид установлен» (правило владельца 26.12.2026: масштаб пользователя
+  // переживает data-перерисовки графа). Ставится в true после первого
+  // успешного fit в рендер-эффекте и при любой пользовательской зум/пан-
+  // операции (колесо, zoomBy, пан-драг, сброс 100%, прыжок поиска). Пока
+  // флаг false либо сменился tree_id — рендер-эффект зовёт fitView; иначе
+  // трансформ (scale/panRef) живёт в компоненте и переживает live-save
+  // PersonDrawer, поллинг ревизии и F5 (баг «при начале редактирования
+  // сбрасывается масштаб» — 26.12.2026).
+  const viewEstablishedRef = useRef(false)
+  // tree_id последнего прогона рендер-эффекта: переключение дерева
+  // (TreeSwitcher → reloadTree) НЕ перемонтирует компонент (App рендерит
+  // его по prop tree), поэтому id сверяется через ref. При смене вид
+  // сбрасывается — новое дерево fit-ится заново, старым zoom-состоянием
+  // его не накрываем.
+  const lastTreeIdRef = useRef(tree.tree_id ?? null)
   // Обработчики/текущая персона через ref:mount-эффекты присваиваются
   // ОДИН раз, но замыкания должны всегда видеть свежие значения.
   const onOpenPersonRef = useRef(onOpenPerson)
@@ -225,25 +271,30 @@ export default function MermaidGraph({ tree, currentId, onOpenPerson, theme = 'd
     setPathEnd(uuid)
   }
 
-  // Клик по семье (решение владельца 20.12.2026): выбранная семья — id узла
-  // U<i>; toggle: повторный клик по той же семье снимает выделение. Режим
-  // взаимоисключен с кругом персоны (клик по персоне сбрасывает выбор семьи —
-  // см. __ftPerson ниже). Drawer для семей НЕ существует — клик только
-  // подсвечивает. Как и у togglePathPointRef: слушатели в decorate монтируются
-  // один раз, через ref всегда свежие замыкания.
-  const [selectedFamily, setSelectedFamily] = useState<string | null>(null)
+  // Клик по семье (решение владельца 20.12.2026; боковая карточка 26.12.2026):
+  // состояние выбора живёт в App (проп selectedFamily — единый источник, без
+  // дублирования): клик сообщается колбэком onUnionSelect, App переключает
+  // (повторный клик по тому же узлу снимает выделение, другой узел —
+  // переключает). Режим взаимоисключен с кругом персоны (клик по персоне
+  // сообщает null — см. __ftPerson ниже). Подсветка супругов/детей выбранной
+  // семьи живёт здесь же как раньше — эффект highlight читает selectedFamilyRef.
+  // Как и у togglePathPointRef: слушатели в decorate монтируются один раз,
+  // через ref всегда свежие замыкания.
+  const onUnionSelectRef = useRef<((unionId: string | null) => void) | undefined>(undefined)
+  onUnionSelectRef.current = onUnionSelect
   const selectedFamilyRef = useRef<string | null>(null)
-  selectedFamilyRef.current = selectedFamily
+  selectedFamilyRef.current = selectedFamily ?? null
   const toggleFamilyRef = useRef<(unionId: string) => void>(() => {})
   toggleFamilyRef.current = (unionId: string) => {
     if (suppressClickRef.current) return // синтетический клик после пан-жеста
-    setSelectedFamily((prev) => (prev === unionId ? null : unionId))
+    onUnionSelectRef.current?.(unionId)
   }
   // Открытие карточки персоны (клик-директива mermaid И клавиатура
-  // Enter/Space): выбор семьи сбрасывается — режимы взаимоисключены.
+  // Enter/Space): выбор семьи сбрасывается (карточка союза закрывается) —
+  // режимы взаимоисключены.
   const openPersonRef = useRef<(uuid: string) => void>(() => {})
   openPersonRef.current = (uuid: string) => {
-    setSelectedFamily(null)
+    onUnionSelectRef.current?.(null)
     onOpenPersonRef.current(uuid)
   }
 
@@ -280,6 +331,10 @@ export default function MermaidGraph({ tree, currentId, onOpenPerson, theme = 'd
     const cont = containerRef.current
     const el = cont?.querySelector<SVGGraphicsElement>(`[id^="${ridRef.current}-flowchart-${nid}-"]`)
     if (!el) return
+    // Прыжок поиска — пользовательский вид: флаг ставится ПОСЛЕ всех проверок,
+    // неудачный прыжок (узла нет в графе) не помечает вид и не подавляет
+    // первый fit (ревью 26.12 advisory 3).
+    viewEstablishedRef.current = true
     const w = wrap.getBoundingClientRect()
     const n = el.getBoundingClientRect()
     // Экран точки = pan + s * content → content = (screen - pan)/s. Хотим
@@ -293,11 +348,13 @@ export default function MermaidGraph({ tree, currentId, onOpenPerson, theme = 'd
   }, [applyTransform, built])
 
   const zoomBy = useCallback((delta: number) => {
+    viewEstablishedRef.current = true // пользовательский зум — вид его, fit не зовём
     setScale((s) => Math.min(MAX_SCALE, Math.max(MIN_SCALE, Math.round((s + delta) * 100) / 100)))
   }, [])
   const resetView = useCallback(() => {
     // G2e: «сброс» = в начало; иначе старый скролл wrap смещает контент
     // (та же проблема, что и в fitView — pan/transform считаются от нуля).
+    viewEstablishedRef.current = true // явная пользовательская операция вида
     const wrap = wrapRef.current
     if (wrap) {
       wrap.scrollLeft = 0
@@ -347,6 +404,74 @@ export default function MermaidGraph({ tree, currentId, onOpenPerson, theme = 'd
     applyTransform()
   }, [applyTransform])
 
+  // Боковая карточка союза / сплиттер (фича 26.12.2026): ResizeObserver
+  // следит за .mermaid-wrap и зовёт fitView (вписать граф в новый вьюпорт)
+  // только на настоящие смены раскладки — см. условия гарда ниже.
+  // Общее правило вида (владелец 26.12.2026): data-перерисовки графа
+  // (live-save PersonDrawer, поллинг ревизии, F5) зум НЕ сбрасывают — fit
+  // принадлежит лишь первому рендеру, смене tree_id, явной кнопке «Вписать»
+  // и layout-рефитам этого гарда (сплиттер/resize при открытой карточке).
+  // Гейт «карточка открыта» — поведение D2 (пан/зум НЕ пересчитывается при
+  // открытии/закрытии колонки PersonDrawer) сохраняется: без выбранной семьи
+  // изменение размеров transform не трогает.
+  // Гард на смену вьюпорта — ТРИ условия, по итогам приёмки 26.12 и правилу
+  // владельца:
+  // 1) offsetWidth (border-box), а НЕ clientWidth: .mermaid-wrap overflow:auto,
+  //    и зум колёсиком увеличивает контент → появляются скроллбары → client-
+  //    размеры меняются на ширину скроллбара при не изменившемся layout-
+  //    размере. С client-мерами observer принял зум за смену вьюпорта и
+  //    fitView откатывал масштаб пользователя («зум не работает при открытой
+  //    карточке»); offset-мера при скроллбарах стабильна.
+  // 2) ТОЛЬКО ширина: высота .mermaid-wrap меняется и без смены раскладки —
+  //    баннер-подсказка масштаба (in-flow полоса после графа, решение 20.12:
+  //    не оверлей) монтируется/размонтируется на пороге BANNER_SCALE и
+  //    отнимает/возвращает ~27px, чипы пути переносаются в тулбаре.
+  //    Height-only смена не должна откатывать зум пользователя («цикл
+  //    баннера» 40%: 36%→44%→откат); до фичи карточки авто-refit не было
+  //    вовсе, и height-only ресайзы (окно по высоте) граф не пересчитывали —
+  //    сохраняем это.
+  // 3) Открытие/закрытие карточки КЛИКОМ по union-узлу НЕ рефит-ит (владелец
+  //    26.12: «сделай, чтобы масштабирование не менялось, когда по блоку
+  //    брака тыкаешь; сейчас запускается вписывание — не удобно»): зум
+  //    принадлежит владельцу, граф в урезанном вьюпорте просто становится
+  //    скроллящимся. Тогл распознаётся как смена presence (selectedFamily
+  //    null ↔ семья) в том же доставке observer-а, что и width-смена.
+  //    Refit остаётся за drag сплиттера и шириной окна при открытой карточке.
+  // 4) Хвост width-анимации соседней колонки после тогла НЕ рефит-ит:
+  //    exit-анимация drawer'а 280ms (width 370→0, элемент остаётся смонтированным
+  //    до конца), UnionCard монтируется мгновенно — в хвосте ~17 доставок со
+  //    стабилизированным presence; refit пропускается в окне ANIM_TAIL_MS после
+  //    тогла (qa 26.12: person→union сбрасывал зум владельца 0.5→fit). Реальные
+  //    width-смены после окна рефит-ят как обычно.
+  useEffect(() => {
+    const wrap = wrapRef.current
+    if (!wrap || typeof ResizeObserver === 'undefined') return
+    let lastW = wrap.offsetWidth
+    let lastPresence = selectedFamilyRef.current !== null
+    let lastToggleAt = 0
+    const ro = new ResizeObserver(() => {
+      const w = wrap.offsetWidth
+      if (w === lastW) return
+      const presence = selectedFamilyRef.current !== null
+      const cardToggle = presence !== lastPresence
+      lastW = w
+      lastPresence = presence
+      // Width-смена вместе с кликом открытия/закрытия карточки — без refit
+      // (правило 3); зум владельца сохраняется
+      if (cardToggle) {
+        lastToggleAt = performance.now()
+        return
+      }
+      // Хвост width-анимации соседней колонки после тогла — без refit
+      // (правило 4): drawer закрывается 280ms, UnionCard монтируется мгновенно,
+      // хвостовые доставки идут со стабилизированным presence
+      if (presence && performance.now() - lastToggleAt < ANIM_TAIL_MS) return
+      if (presence) fitView()
+    })
+    ro.observe(wrap)
+    return () => ro.disconnect()
+  }, [fitView])
+
   // Тема + flowchart-spacing — до рендера: эффект объявлен ПЕРЕД рендер-
   // эффектом, поэтому при смене темы mermaid.initialize выполняется первым;
   // securityLevel 'loose' ОБЯЗАТЕЛЕН: mermaid 12 вешает click-директивы
@@ -380,6 +505,12 @@ export default function MermaidGraph({ tree, currentId, onOpenPerson, theme = 'd
   // оба рендера (гонка async render'ов).
   useEffect(() => {
     let cancelled = false
+    // Смена tree_id с прошлого прогона эффекта = переключение дерева
+    // (TreeSwitcher → reloadTree): компонент НЕ перемонтируется, id
+    // сверяется через ref. Граф со сменившимся id fit-ится заново — старым
+    // zoom-состоянием чужой граф не накрываем.
+    const treeChanged = (tree.tree_id ?? null) !== lastTreeIdRef.current
+    lastTreeIdRef.current = tree.tree_id ?? null
     const rid = `ft-mermaid-${(idCounter.current += 1)}`
     const printRid = `ft-mermaid-print-${(idCounter.current += 1)}`
     ridRef.current = rid
@@ -458,7 +589,19 @@ export default function MermaidGraph({ tree, currentId, onOpenPerson, theme = 'd
           : null
         if (svgEl && mw) svgEl.style.width = `${mw[1]}px`
         applyHighlightRef.current?.()
-        fitView()
+        // Правило владельца 26.12.2026 («при начале редактирования человека
+        // сбрасывается масштаб графа»): data-перерисовка зум НЕ сбрасывает.
+        // Пути data-обновления (live-save PersonDrawer: debounce 500 мс →
+        // saveEditsNow → onMutated → App.reloadTree; поллинг ревизии; F5)
+        // меняют tree-проп, а scale/panRef живут в этом компоненте и
+        // переживают его. fitView зовём только пока вид не установлен (первый
+        // рендер) либо при смене tree_id. Явные fit-ы живут мимо этого
+        // гарда: кнопка «Вписать» в тулбаре и layout-рефиты RO-гарда
+        // (сплиттер/resize при открытой карточке).
+        if (!viewEstablishedRef.current || treeChanged) {
+          fitView()
+          viewEstablishedRef.current = true
+        }
         setError(null)
         setLoading(false)
         // Печатная копия: light-тема, отдельный try/catch от main.
@@ -572,7 +715,8 @@ export default function MermaidGraph({ tree, currentId, onOpenPerson, theme = 'd
     // подсвечивает ОБА супруга и ВСЕХ детей этой семьи (familyKinOf — правило
     // атрибуции 18.12, те же рёбра, что рисует buildMermaid). Режимы
     // взаимоисключены: при выбранной семье круг персоны currentId НЕ рисуется
-    // (клик по персоне сбрасывает selectedFamily в __ftPerson — см. ниже).
+    // (клик по персоне сообщает null через onUnionSelect — см. openPersonRef
+    // выше).
     const familyId = selectedFamilyRef.current
     if (familyId) {
       const kin = familyKinOf(tree, familyId)
@@ -651,14 +795,9 @@ export default function MermaidGraph({ tree, currentId, onOpenPerson, theme = 'd
     applyHighlight()
   }, [selectedFamily, applyHighlight])
 
-  // Смена дерева (App.switchToTree): selectedFamily сбрасывается по tree_id —
-  // НЕ по объекту tree (иначе выбор терялся бы при каждом reloadTree после
-  // мутаций внутри того же дерева; App сбрасывает selectedId ровно на смену
-  // дерева). Без сброса устаревший familyId подсвечивал бы одноимённый узел
-  // U<i> НОВОГО дерева (misattributed-подсветка).
-  useEffect(() => {
-    setSelectedFamily(null)
-  }, [tree.tree_id])
+  // Выбор семьи при смене дерева сбрасывает App (switchToTree/смена вида —
+  // состояние unionCardId живёт там же, где selectedId): здесь сбрасывать
+  // нечего, дублирования состояния нет (решение 26.12.2026).
 
   // Путь (волна 1): вторая точка выбрана → BFS по built.edges (неориенто-
   // ванный граф, union-узлы — узлы графа; чистая логика — graphPath.ts).
@@ -817,6 +956,7 @@ export default function MermaidGraph({ tree, currentId, onOpenPerson, theme = 'd
       const dy = ev.clientY - d.sy
       if (!d.moved && Math.hypot(dx, dy) > DRAG_THRESHOLD_PX) d.moved = true
       if (d.moved) {
+        viewEstablishedRef.current = true // пользовательский пан — вид его
         wrapRef.current?.classList.add('dragging')
         panRef.current = { x: d.px + dx, y: d.py + dy }
         applyTransform()
@@ -858,6 +998,7 @@ export default function MermaidGraph({ tree, currentId, onOpenPerson, theme = 'd
       const s = scaleRef.current || 1
       const ns = Math.min(MAX_SCALE, Math.max(MIN_SCALE, s * Math.exp(-dy * 0.0015)))
       if (ns === s) return
+      viewEstablishedRef.current = true // пользовательский зум — вид его
       const k = ns / s
       panRef.current = {
         x: cx - k * (cx - panRef.current.x),
